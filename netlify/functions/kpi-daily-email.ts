@@ -93,7 +93,7 @@ export async function loadAndBuild(db: any, date: string) {
 
 export const handler = async () => {
   const now = etParts()
-  const manual = now.minute > 5   // cron runs start at minute 0; a run at any other minute was started by hand
+  const manual = now.minute > 1   // cron runs start at minute 0 (give or take a few seconds); a run later in the hour was started by hand
   if (!manual && (now.hour !== SEND_HOUR_ET || !SEND_DAYS.includes(now.weekday))) {
     console.log(`Skipping — ET ${now.weekday} ${now.hour}:00 is not the send time.`)
     return { statusCode: 200, body: 'Not the send time' }
