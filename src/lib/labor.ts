@@ -536,6 +536,7 @@ export const MIX_DOUGHS: { id: string; label: string; counts: boolean }[] = [
   { id: 'rye', label: 'Rye', counts: true },
   { id: 'milk', label: 'Milk Bread', counts: true },
   { id: 'poolish', label: 'Poolish', counts: true },
+  { id: 'levain', label: 'Levain', counts: true },
   { id: 'sicilian', label: 'Sicilian', counts: true },
   { id: 'nypizza', label: 'NY Pizza', counts: true },
   { id: 'challah', label: 'Challah', counts: true },
