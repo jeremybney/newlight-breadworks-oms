@@ -1,7 +1,7 @@
 // Run with: npx tsx tests/kpi/run.ts
 import type { Customer, Order } from '../../src/types'
 import {
-  DEFAULT_DISTRO, DEFAULT_PRICES, DaySnapshot, computeDayKpi, dailyNumbers, distroOf, higherIsBetter, lowerIsBetter,
+  DEFAULT_DISTRO, DEFAULT_PRICES, DaySnapshot, computeDayKpi, dailyNumbers, packEffOf, packEffOver, distroOf, higherIsBetter, lowerIsBetter,
   mergeDistro, revenueSplit, schrippsWeekEndingFor, schrippsWeeksFor, weekRollup, weeklyDistribution, weeklyIngredientCost,
 } from '../../src/lib/kpi'
 import {
@@ -117,6 +117,9 @@ ok(near(ru.grossContribution, 5000 - expDistro - 500 - 125), 'gross = revenue - 
 ok(near(ru.netContribution, ru.grossContribution - 1440), 'net = gross - labor')
 ok(near(ru.cplh!, ru.netContribution / 90) && near(ru.prodCplh!, ru.netContribution / (90 - 22)), 'weekly CPLH and production CPLH')
 ok(near(ru.avgEff!, 95), 'average efficiency')
+ok(near(packEffOf(snap())!, 80), 'pack efficiency = expected pack hours / actual pack hours (8 / 10)')
+ok(packEffOf(snap({ packHours: 0 })) === null, 'no pack hours -> no pack efficiency')
+ok(near(packEffOver([snap({ expPack: 8, packHours: 10 }), snap({ expPack: 12, packHours: 10 })])!, 100), 'pack efficiency over days = total expected / total actual')
 
 console.log('Targets')
 ok(higherIsBetter(50, 45, 35) === 'good' && higherIsBetter(40, 45, 35) === 'ok' && higherIsBetter(30, 45, 35) === 'poor' && higherIsBetter(null, 45, 35) === 'none', 'higher is better')

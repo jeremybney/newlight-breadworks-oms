@@ -3,8 +3,8 @@
 // Day numbers come from the day's saved KPI snapshot (laborDays/{date}.kpi); week numbers use the same
 // weekRollup the KPI Dashboard uses, so the email always matches the dashboard.
 import { format, parseISO } from 'date-fns'
-import { DaySnapshot, DistroSettings, Status, WeekRollup, dailyNumbers, statusesFor } from './kpi'
-import { LaborStandards } from './labor'
+import { DaySnapshot, DistroSettings, Status, WeekRollup, dailyNumbers, packEffOf, statusesFor } from './kpi'
+import { LaborStandards, efficiencyStatus } from './labor'
 
 export type DayState =
   | { kind: 'ok'; snap: DaySnapshot }
@@ -24,6 +24,7 @@ export interface KpiEmailInput {
 
 const money0 = (n: number) => (n < 0 ? '-' : '') + '$' + Math.abs(Math.round(n)).toLocaleString('en-US')
 const pct1 = (n: number | null) => (n === null || !Number.isFinite(n) ? '—' : `${n.toFixed(1)}%`)
+const pct0 = (n: number | null) => (n === null || !Number.isFinite(n) ? '—' : `${n.toFixed(0)}%`)
 const dollars1 = (n: number | null) => (n === null || !Number.isFinite(n) ? '—' : `$${n.toFixed(2)}`)
 const hrs1 = (n: number) => `${n.toFixed(1)} h`
 export const dayLabel = (iso: string) => format(parseISO(iso), 'EEE MMM d')
@@ -47,7 +48,8 @@ function dayRows(snap: DaySnapshot, s: LaborStandards, d: DistroSettings): Row[]
     { label: 'Production CPLH', value: dollars1(n.prodCplh), status: st.prodCplh, target: `≥ $${s.prodCplhGreen}` },
     { label: 'Labor', value: `${money0(n.laborDollars)} (${pct1(n.laborPct)} of revenue)`, status: st.laborPct, target: `≤ ${s.laborPctGreen}%` },
     { label: 'Labor hours', value: `${hrs1(snap.totalHours)} total · ${hrs1(snap.packHours)} pack · ${hrs1(snap.prodHours)} production` },
-    { label: 'Efficiency', value: snap.effPct === null ? '—' : `${snap.effPct.toFixed(0)}%` },
+    { label: 'Pack efficiency', value: pct0(packEffOf(snap)), status: efficiencyStatus(packEffOf(snap), s), target: `≥ ${s.effGreen}%` },
+    { label: 'Efficiency (all departments)', value: snap.effPct === null ? '—' : `${snap.effPct.toFixed(0)}%` },
   ]
 }
 
@@ -63,7 +65,8 @@ function weekRows(w: WeekRollup, s: LaborStandards): Row[] {
     { label: 'Distribution', value: `${money0(w.distro.total)} (${pct1(w.distroPct)})` },
     { label: 'Ingredients', value: `${money0(w.ingredients)} (${pct1(w.ingredientsPct)})` },
     { label: 'Labor hours', value: hrs1(w.totalHours) },
-    { label: 'Avg efficiency', value: w.avgEff === null ? '—' : `${w.avgEff.toFixed(0)}%` },
+    { label: 'Pack efficiency', value: pct0(w.packEff), status: efficiencyStatus(w.packEff, s), target: `≥ ${s.effGreen}%` },
+    { label: 'Avg efficiency (all departments)', value: w.avgEff === null ? '—' : `${w.avgEff.toFixed(0)}%` },
   ]
 }
 

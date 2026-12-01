@@ -8,10 +8,10 @@ import { laborDb } from '@/lib/laborDb'
 import { ingredientsDb } from '@/lib/ingredientsDb'
 import { INGREDIENT_ROWS, WeekInput } from '@/lib/ingredients'
 import {
-  DEFAULT_STANDARDS, LaborDay, LaborStandards, MixLogDay, Roster, ShapeMap, deliveryDatesFor, weekStartMonday,
+  DEFAULT_STANDARDS, LaborDay, LaborStandards, MixLogDay, Roster, ShapeMap, deliveryDatesFor, efficiencyStatus, weekStartMonday,
 } from '@/lib/labor'
 import {
-  DEFAULT_DISTRO, DEFAULT_PRICES, DaySnapshot, DistroSettings, IngredientCost, Status, WeekRollup,
+  DEFAULT_DISTRO, DEFAULT_PRICES, DaySnapshot, DistroSettings, IngredientCost, Status, WeekRollup, packEffOf,
   computeDayKpi, dailyNumbers, schrippsWeeksFor, statusesFor, weekDatesMon, weekRollup, weeklyIngredientCost,
 } from '@/lib/kpi'
 import type { Customer } from '@/types'
@@ -317,6 +317,9 @@ export default function KpiDashboardPage() {
                 sub={`${cur.daysWithData} day${cur.daysWithData === 1 ? '' : 's'} counted · ${cur.invoices} invoices`} />
               <Kpi label="Average invoice" value={cur.avgInvoice !== null ? money(cur.avgInvoice) : '—'} status={st.avgInvoice}
                 delta={delta(cur.avgInvoice, prev?.avgInvoice ?? null, n => money(n))} />
+              <Kpi label="Pack efficiency" value={cur.packEff !== null ? `${cur.packEff.toFixed(0)}%` : '—'} status={efficiencyStatus(cur.packEff, standards)}
+                delta={delta(cur.packEff, prev?.packEff ?? null, n => `${n.toFixed(0)} pts`)}
+                sub={`expected pack hours ÷ actual pack hours · green at ${standards.effGreen}%`} />
             </div>
 
             {current.snaps.some(s => (s.zeroPriced || []).length > 0) && (
@@ -420,7 +423,7 @@ function DailyTable({ week, standards, distro }: { week: WeekData; standards: La
               <th>Day</th><th style={{ textAlign: 'right' }}>Revenue</th><th style={{ textAlign: 'right' }}>Hours</th>
               <th style={{ textAlign: 'right' }}>Distrib. $</th><th style={{ textAlign: 'right' }}>Labor $</th><th style={{ textAlign: 'right' }}>Labor %</th>
               <th style={{ textAlign: 'right' }}>Net</th><th style={{ textAlign: 'right' }}>CPLH</th>
-              <th style={{ textAlign: 'right' }}>Prod CPLH</th><th style={{ textAlign: 'right' }}>Efficiency</th>
+              <th style={{ textAlign: 'right' }}>Prod CPLH</th><th style={{ textAlign: 'right' }}>Efficiency</th><th style={{ textAlign: 'right' }}>Pack eff.</th>
             </tr>
           </thead>
           <tbody>
@@ -428,10 +431,10 @@ function DailyTable({ week, standards, distro }: { week: WeekData; standards: La
               const day = week.days[i]
               const snap = day?.kpi
               if (!day?.uploadedAt) {
-                return <tr key={date} style={{ opacity: 0.45 }}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={9}>no hours uploaded</td></tr>
+                return <tr key={date} style={{ opacity: 0.45 }}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={10}>no hours uploaded</td></tr>
               }
               if (!snap) {
-                return <tr key={date}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={9}>numbers not saved yet</td></tr>
+                return <tr key={date}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={10}>numbers not saved yet</td></tr>
               }
               const n = dailyNumbers(snap, distro)
               const s = statusesFor({ cplh: n.cplh, prodCplh: n.prodCplh, laborPct: n.laborPct, netPct: n.netPct }, standards)
@@ -447,6 +450,7 @@ function DailyTable({ week, standards, distro }: { week: WeekData; standards: La
                   <td style={{ textAlign: 'right', color: COLORS[s.cplh], fontWeight: 600 }}>{n.cplh !== null ? `$${n.cplh.toFixed(0)}` : '—'}</td>
                   <td style={{ textAlign: 'right', color: COLORS[s.prodCplh], fontWeight: 600 }}>{n.prodCplh !== null ? `$${n.prodCplh.toFixed(0)}` : '—'}</td>
                   <td style={{ textAlign: 'right' }}>{snap.effPct !== null ? `${snap.effPct.toFixed(0)}%` : '—'}</td>
+                  <td style={{ textAlign: 'right', color: COLORS[efficiencyStatus(packEffOf(snap), standards)], fontWeight: 600 }}>{packEffOf(snap) !== null ? `${packEffOf(snap)!.toFixed(0)}%` : '—'}</td>
                 </tr>
               )
             })}

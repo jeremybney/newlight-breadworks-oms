@@ -436,7 +436,20 @@ export interface WeekRollup {
   cplh: number | null
   prodCplh: number | null
   avgEff: number | null
+  packEff: number | null          // pack efficiency: expected pack hours / actual pack hours over the counted days
   mixKg: number
+}
+
+/** Pack efficiency of one day: expected pack hours / actual pack hours (Gusto pack hours). null without pack hours. */
+export function packEffOf(s: DaySnapshot): number | null {
+  return s.packHours > 0 ? (s.expPack / s.packHours) * 100 : null
+}
+
+/** Pack efficiency over several days: total expected / total actual (days with pack hours only). */
+export function packEffOver(snaps: DaySnapshot[]): number | null {
+  const withHours = snaps.filter(s => s.packHours > 0)
+  const actual = withHours.reduce((t, s) => t + s.packHours, 0)
+  return actual > 0 ? (withHours.reduce((t, s) => t + s.expPack, 0) / actual) * 100 : null
 }
 
 export function weekRollup(
@@ -477,6 +490,7 @@ export function weekRollup(
     cplh: totalHours > 0 ? net / totalHours : null,
     prodCplh: prodDenom > 0 ? net / prodDenom : null,
     avgEff: effs.length ? effs.reduce((t, s) => t + (s.effPct as number), 0) / effs.length : null,
+    packEff: packEffOver(snaps),
     mixKg: sum(s => s.mixKg),
   }
 }
