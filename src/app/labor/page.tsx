@@ -13,7 +13,7 @@ import {
   MixLogDay, mixLogHours, mixLogKg,
 } from '@/lib/labor'
 import { OVEN_GROUPS, OvenDay, OvenLoad, groupLabel, mixedTemperature, summarizeOvenDay } from '@/lib/oven'
-import { DayKpi, DaySnapshot, computeDayKpi, dailyNumbers, sameSnapshot, statusesFor, Status } from '@/lib/kpi'
+import { DEFAULT_DISTRO, DayKpi, DaySnapshot, DistroSettings, computeDayKpi, dailyNumbers, sameSnapshot, statusesFor, Status } from '@/lib/kpi'
 import type { Customer, Order, Product } from '@/types'
 import { format, parseISO } from 'date-fns'
 import toast from 'react-hot-toast'
@@ -139,6 +139,7 @@ export default function LaborPage() {
   const [orders, setOrders] = useState<Order[]>([])
   const [ordersLoading, setOrdersLoading] = useState(true)
   const [standards, setStandards] = useState<LaborStandards>(DEFAULT_STANDARDS)
+  const [distro, setDistro] = useState<DistroSettings>(DEFAULT_DISTRO)   // distributor charges, for the day's actual distribution
   const [roster, setRoster] = useState<Roster>({})
   const [shapeMap, setShapeMap] = useState<ShapeMap>({})
   const [day, setDay] = useState<LaborDay | null>(null)
@@ -158,6 +159,7 @@ export default function LaborPage() {
     const unsub = customersService.subscribeAll(setCustomers)
     Promise.all([
       laborDb.getStandards().then(setStandards),
+      laborDb.getDistro().then(setDistro),
       laborDb.getRoster().then(setRoster),
       laborDb.getShapeMap().then(setShapeMap),
     ]).then(() => setCfgReady(true)).catch(() => toast.error('Could not load labor settings'))
@@ -302,7 +304,7 @@ export default function LaborPage() {
           <PerformanceTab
             date={date} setDate={setDate} loading={ordersLoading}
             pack={pack} shape={shape} mixBake={mixBake} mixLog={mixLog} revenue={rev.revenue + dk.extraRevenue} invoices={dk.invoices}
-            standards={standards} roster={roster} setRoster={setRoster} day={day} snapshot={dk.snapshot}
+            standards={standards} distro={distro} roster={roster} setRoster={setRoster} day={day} snapshot={dk.snapshot}
             autoExtras={dk.autoExtras} extraRevenue={dk.extraRevenue} market={dk.farmersMarket} ovenDay={ovenFor === date ? ovenDay : null}
           />
         )}
@@ -550,7 +552,7 @@ function ForecastTab({
 
 // ─── DAILY PERFORMANCE ───────────────────────────────────────────────────────
 function PerformanceTab({
-  date, setDate, loading, pack, shape, mixBake, mixLog, revenue, invoices, standards, roster, setRoster, day, snapshot, autoExtras, extraRevenue, market, ovenDay,
+  date, setDate, loading, pack, shape, mixBake, mixLog, revenue, invoices, standards, distro, roster, setRoster, day, snapshot, autoExtras, extraRevenue, market, ovenDay,
 }: {
   ovenDay: OvenDay | null
   date: string
@@ -563,6 +565,7 @@ function PerformanceTab({
   revenue: number
   invoices: number
   standards: LaborStandards
+  distro: DistroSettings
   roster: Roster
   setRoster: (r: Roster) => void
   day: LaborDay | null
@@ -741,7 +744,7 @@ function PerformanceTab({
 
   // Net contribution and CPLH use the saved hours/pay and whatever revenue is shown (including a typed override).
   const live = snapshot ? { ...snapshot, revenue: revenueUsed } : null
-  const dn = live ? dailyNumbers(live, standards) : null
+  const dn = live ? dailyNumbers(live, distro) : null
   const st = dn ? statusesFor({ cplh: dn.cplh, prodCplh: dn.prodCplh, laborPct: dn.laborPct, netPct: dn.netPct }, standards) : null
 
   const unknownList = pending ? splitHours(pending.people, roster).unknown : []
@@ -818,7 +821,7 @@ function PerformanceTab({
           </div>
           <div className="text-xs text-bark-800/60 mt-1">
             {dn
-              ? `net ${money(dn.netContribution)} = ${money(dn.grossContribution)} gross − ${money(dn.laborDollars)} labor`
+              ? `net ${money(dn.netContribution)} = ${money(dn.grossContribution)} gross − ${money(dn.laborDollars)} labor (gross is after ${money(dn.distribution)} distribution, ${money(dn.ingredients)} projected ingredients, ${money(dn.packaging)} packaging)`
               : 'Upload the Gusto file'}
           </div>
         </div>
@@ -839,7 +842,7 @@ function PerformanceTab({
           <div className="card p-4">
             <div className="text-xs uppercase tracking-wide text-bark-800/60">Net contribution %</div>
             <div className="font-display text-2xl mt-1" style={{ color: KPI_COLOR[st.netPct] }}>{dn.netPct !== null ? `${dn.netPct.toFixed(1)}%` : '—'}</div>
-            <div className="text-xs text-bark-800/60 mt-1">gross margin assumed {standards.grossMarginPct}%</div>
+            <div className="text-xs text-bark-800/60 mt-1">actual distribution · ingredients projected at {distro.ingredientsDayPct}%</div>
           </div>
           <div className="card p-4">
             <div className="text-xs uppercase tracking-wide text-bark-800/60">Revenue</div>
@@ -1151,7 +1154,6 @@ function SettingsTab({
           {field('Green at or above (%)', 'effGreen')}
           {field('Amber at or above (%)', 'effAmber', 'Below this is red')}
           {field('Shift length (hours)', 'shiftHours', 'Used for "≈ people"')}
-          {field('Gross margin (%)', 'grossMarginPct', '100 minus COGS')}
         </div>
         <div className="font-medium text-bark-900 mt-5 mb-1">Pay and dashboard targets</div>
         <p className="text-xs text-bark-800/60 mb-3">

@@ -36,6 +36,7 @@ export interface DistroSettings {
   fsPct: number                      // Featherstone, % of invoiced amount
   mrsPct: number                     // MRS, % of invoiced amount
   packagingPct: number               // packaging, % of revenue
+  ingredientsDayPct: number          // ingredients projection for the DAILY numbers, % of revenue (weekly numbers use actual counts)
   chargebacks: Record<string, number> // week start (Monday) -> ALLNP chargebacks $
 }
 
@@ -47,6 +48,7 @@ export const DEFAULT_DISTRO: DistroSettings = {
   fsPct: 25,
   mrsPct: 25,
   packagingPct: 2.5,
+  ingredientsDayPct: 15,
   chargebacks: {},
 }
 
@@ -251,9 +253,12 @@ export function sameSnapshot(a: DaySnapshot | null | undefined, b: DaySnapshot |
   return strip(a) === strip(b)
 }
 
-// ─── DAILY NUMBERS (assumption-based) ─────────────────────────────────────────
+// ─── DAILY NUMBERS (actual distribution; ingredients projected) ───────────────
 export interface DailyNumbers {
   revenue: number
+  distribution: number            // that day's distribution charge (ALLNP routes + fuel, Featherstone, MRS); chargebacks are weekly only
+  ingredients: number             // projection: ingredientsDayPct of revenue
+  packaging: number
   grossContribution: number
   laborDollars: number
   netContribution: number
@@ -263,12 +268,26 @@ export interface DailyNumbers {
   prodCplh: number | null
 }
 
-export function dailyNumbers(s: DaySnapshot, standards: LaborStandards): DailyNumbers {
-  const gross = s.revenue * (standards.grossMarginPct / 100)
+/**
+ * The day's distribution charge from its saved revenue by distributor and route.
+ * ALLNP: route % plus fuel. Featherstone and MRS: % of invoiced revenue. Customers tagged anything else
+ * (D&R, delivered by us, farmers market) carry no fee. ALLNP chargebacks are entered weekly, so they are not in a day.
+ */
+export function dayDistribution(s: DaySnapshot, d: DistroSettings): number {
+  const w = weeklyDistribution([s], '', { ...d, chargebacks: {} })
+  return w.total
+}
+
+export function dailyNumbers(s: DaySnapshot, distro: DistroSettings): DailyNumbers {
+  const distribution = dayDistribution(s, distro)
+  const ingredients = s.revenue * distro.ingredientsDayPct / 100
+  const packaging = s.revenue * distro.packagingPct / 100
+  const gross = s.revenue - distribution - ingredients - packaging
   const net = gross - s.laborDollars
   const prodDenom = s.totalHours - s.packHours
   return {
     revenue: s.revenue,
+    distribution, ingredients, packaging,
     grossContribution: gross,
     laborDollars: s.laborDollars,
     netContribution: net,
