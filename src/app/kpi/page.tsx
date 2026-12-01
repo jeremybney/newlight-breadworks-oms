@@ -392,7 +392,7 @@ export default function KpiDashboardPage() {
           </div>
         )}
 
-        {current && <DailyTable week={current} standards={standards} />}
+        {current && <DailyTable distro={distro} week={current} standards={standards} />}
         {current && cur && <Details week={current} rollup={cur} />}
 
         <SettingsCard
@@ -405,20 +405,20 @@ export default function KpiDashboardPage() {
 }
 
 // ─── daily table ──────────────────────────────────────────────────────────────
-function DailyTable({ week, standards }: { week: WeekData; standards: LaborStandards }) {
+function DailyTable({ week, standards, distro }: { week: WeekData; standards: LaborStandards; distro: DistroSettings }) {
   const dates = weekDatesMon(week.weekStart)
   return (
     <div className="card p-5 mb-6">
       <div className="font-display text-lg text-bark-900 mb-1">Day by day</div>
       <p className="text-xs text-bark-800/60 mb-3">
-        Daily numbers assume {standards.grossMarginPct}% gross margin (no daily ingredient breakdown). The weekly numbers above use actuals.
+        Daily numbers use that day's actual distribution (ALLNP routes and fuel, Featherstone and MRS), ingredients projected at {distro.ingredientsDayPct}% of revenue, and packaging at {distro.packagingPct}%. ALLNP chargebacks and actual ingredient counts are only in the weekly numbers above.
       </p>
       <div style={{ overflowX: 'auto' }}>
         <table className="table-base">
           <thead>
             <tr>
               <th>Day</th><th style={{ textAlign: 'right' }}>Revenue</th><th style={{ textAlign: 'right' }}>Hours</th>
-              <th style={{ textAlign: 'right' }}>Labor $</th><th style={{ textAlign: 'right' }}>Labor %</th>
+              <th style={{ textAlign: 'right' }}>Distrib. $</th><th style={{ textAlign: 'right' }}>Labor $</th><th style={{ textAlign: 'right' }}>Labor %</th>
               <th style={{ textAlign: 'right' }}>Net</th><th style={{ textAlign: 'right' }}>CPLH</th>
               <th style={{ textAlign: 'right' }}>Prod CPLH</th><th style={{ textAlign: 'right' }}>Efficiency</th>
             </tr>
@@ -428,18 +428,19 @@ function DailyTable({ week, standards }: { week: WeekData; standards: LaborStand
               const day = week.days[i]
               const snap = day?.kpi
               if (!day?.uploadedAt) {
-                return <tr key={date} style={{ opacity: 0.45 }}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={8}>no hours uploaded</td></tr>
+                return <tr key={date} style={{ opacity: 0.45 }}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={9}>no hours uploaded</td></tr>
               }
               if (!snap) {
-                return <tr key={date}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={8}>numbers not saved yet</td></tr>
+                return <tr key={date}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={9}>numbers not saved yet</td></tr>
               }
-              const n = dailyNumbers(snap, standards)
+              const n = dailyNumbers(snap, distro)
               const s = statusesFor({ cplh: n.cplh, prodCplh: n.prodCplh, laborPct: n.laborPct, netPct: n.netPct }, standards)
               return (
                 <tr key={date}>
                   <td>{format(parseISO(date), 'EEE MMM d')}</td>
                   <td style={{ textAlign: 'right' }}>{money(n.revenue)}</td>
                   <td style={{ textAlign: 'right' }}>{snap.totalHours.toFixed(1)}</td>
+                  <td style={{ textAlign: 'right' }}>{money(n.distribution)}</td>
                   <td style={{ textAlign: 'right' }}>{money(n.laborDollars)}</td>
                   <td style={{ textAlign: 'right', color: COLORS[s.laborPct], fontWeight: 600 }}>{pct1(n.laborPct)}</td>
                   <td style={{ textAlign: 'right' }}>{money(n.netContribution)}</td>
@@ -577,12 +578,13 @@ function SettingsCard({
             </div>
           ))}
         </div>
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mt-4">
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3 mt-4">
           <div><label className="label">Unlisted route %</label><input className="input" type="number" step="0.5" value={draft.defaultRoutePct} onChange={e => setDraft({ ...draft, defaultRoutePct: num(e.target.value) })} /></div>
           <div><label className="label">ALLNP fuel surcharge %</label><input className="input" type="number" step="0.5" value={draft.allnpFuelPct} onChange={e => setDraft({ ...draft, allnpFuelPct: num(e.target.value) })} /></div>
           <div><label className="label">Featherstone %</label><input className="input" type="number" step="0.5" value={draft.fsPct} onChange={e => setDraft({ ...draft, fsPct: num(e.target.value) })} /></div>
           <div><label className="label">MRS %</label><input className="input" type="number" step="0.5" value={draft.mrsPct} onChange={e => setDraft({ ...draft, mrsPct: num(e.target.value) })} /></div>
           <div><label className="label">Packaging % of revenue</label><input className="input" type="number" step="0.5" value={draft.packagingPct} onChange={e => setDraft({ ...draft, packagingPct: num(e.target.value) })} /></div>
+          <div><label className="label">Daily ingredients % (projection)</label><input className="input" type="number" step="0.5" value={draft.ingredientsDayPct} onChange={e => setDraft({ ...draft, ingredientsDayPct: num(e.target.value) })} /></div>
         </div>
         <div className="mt-4 max-w-xs">
           <label className="label">ALLNP chargebacks for the week of {shortDate(weekStart)} ($)</label>
