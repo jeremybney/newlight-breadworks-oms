@@ -56,12 +56,19 @@ const snap = (o: Partial<DaySnapshot> = {}): DaySnapshot => ({
   totalHours: 40, packHours: 10, prodHours: 30, laborDollars: 640, laborPack: 160, laborProd: 480,
   expPack: 8, expShape: 10, expMix: 5, expBake: 6, effPct: 90, mixKg: 900, sourActual: null, extraRevenue: 0, zeroPriced: [], ...o,
 })
-const dn = dailyNumbers(snap(), S)
-ok(near(dn.grossContribution, 1350), 'gross = 67.5% of 2000')
-ok(near(dn.netContribution, 710), 'net = 1350 - 640')
-ok(near(dn.cplh!, 710 / 40) && near(dn.prodCplh!, 710 / 30), 'CPLH = net / hours; production CPLH = net / (hours - pack hours)')
-ok(near(dn.laborPct!, 32) && near(dn.netPct!, 35.5), 'labor % and net %')
-ok(dailyNumbers(snap({ revenue: 0, totalHours: 0 }), S).cplh === null, 'no hours -> no CPLH')
+const dn = dailyNumbers(snap(), DEFAULT_DISTRO)
+// distribution: B2 600 x 15% + LI 400 x 18% + fuel 1% of ALLNP 1000 + Featherstone 400 x 25% + MRS 100 x 25% = 90 + 72 + 10 + 100 + 25 = 297
+ok(near(dn.distribution, 297), 'day distribution is actual: routes, fuel, Featherstone, MRS')
+ok(near(dn.ingredients, 300) && near(dn.packaging, 50), 'ingredients projected at 15% and packaging 2.5% of revenue')
+ok(near(dn.grossContribution, 1353), 'gross = 2000 - 297 - 300 - 50')
+ok(near(dn.netContribution, 713), 'net = 1353 - 640')
+ok(near(dn.cplh!, 713 / 40) && near(dn.prodCplh!, 713 / 30), 'CPLH = net / hours; production CPLH = net / (hours - pack hours)')
+ok(near(dn.laborPct!, 32) && near(dn.netPct!, 35.65), 'labor % and net %')
+ok(dailyNumbers(snap({ revenue: 0, totalHours: 0 }), DEFAULT_DISTRO).cplh === null, 'no hours -> no CPLH')
+// D&R is not a distributor with a fee: only customers tagged MRS, FS or ALLNP are charged
+ok(distroOf({ distributor: 'D&R' } as any) === 'OTHER' && distroOf({ distributor: ' d & r ' } as any) === 'OTHER', 'a customer tagged D&R carries no distributor fee')
+ok(distroOf({ distributor: ' mrs ' } as any) === 'MRS', 'MRS tag still charged (any capitalisation)')
+ok(near(dailyNumbers(snap({ revByDistro: { ALLNP: 0, FS: 0, MRS: 0, OTHER: 2000 }, revByRoute: {} }), DEFAULT_DISTRO).distribution, 0), 'a day with only D&R / own-delivery revenue pays no distribution')
 
 console.log('ALLNP distribution (week of 11/09/2026 from the NL-RouteRevenue sheet)')
 const routes: Record<string, [number, number]> = {
