@@ -14,7 +14,7 @@ import { buildKpiEmail, dayLabel, reportDateFor, DayState } from '../../src/lib/
 // ── Settings you may want to change ──────────────────────────────────────────
 const SEND_HOUR_ET = 7 // 0-23, Eastern time. Must match the cron hours in netlify.toml (11 and 12 UTC).
 const SEND_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] // days the email goes out
-const RECIPIENTS: string[] = ['ren@newlightbread.com'] // TESTING: add 'stephen@newlightbread.com' when ready
+const RECIPIENTS: string[] = ['ren@newlightbread.com', 'stephen@newlightbread.com']
 const CC: string[] = []
 
 function etParts(d: Date = new Date()) {
