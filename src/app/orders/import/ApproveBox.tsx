@@ -9,7 +9,7 @@
 // shown and recorded; a failed invoice never undoes the order and can be retried.
 import { useEffect, useState } from 'react'
 import { collection, doc, getDoc, getDocs, query, runTransaction, updateDoc, where } from 'firebase/firestore'
-import { db } from '@/lib/firebase'
+import { auth, db } from '@/lib/firebase'
 import { ordersService } from '@/lib/db'
 import { Customer, Product } from '@/types'
 import { PreviewOrder } from '@/lib/poimport/types'
@@ -82,7 +82,8 @@ export default function ApproveBox({ pv, customers, products, inboxId, enabled, 
         await updateDoc(ref, { invoiceId: String(existing.freshbooksInvoiceId), invoiceNumber: existing.freshbooksInvoiceNumber || null, invoiceError: null })
         return
       }
-      const res = await fetch('/api/freshbooks/invoice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const idToken = await auth.currentUser?.getIdToken()
+      const res = await fetch('/api/freshbooks/invoice', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) }, body: JSON.stringify(body) })
       const d: any = await res.json().catch(() => ({}))
       if (res.ok && d.invoiceNumber) {
         setInvNumber(d.invoiceNumber)
