@@ -22,9 +22,8 @@ function getAdminDb() {
 }
 
 export async function POST(request: NextRequest) {
-  const shadow = process.env.QBO_OWNERSHIP_MODE === 'shadow'
+  const signingKey = process.env.QBO_OWNERSHIP_PRIVATE_KEY
   try {
-    const config = issuerConfig()
     const body = await request.json()
     const { orderId, deliveryDate, customerId, customerName, items, ccSurchargePercent } = body
 
@@ -43,6 +42,9 @@ export async function POST(request: NextRequest) {
     }
 
     const { admin, db } = getAdminDb()
+    // This collection is server-only. The Netlify environment holds only the signing key.
+    const settings = signingKey ? (await db.collection('freshbooksOwnershipConfig').doc('production').get()).data() : undefined
+    const config = issuerConfig(settings, signingKey)
     if (config) {
       if (!validOrderId(orderId)) return NextResponse.json({ error: 'Invalid order ID' }, { status: 400 })
       const bearer = request.headers.get('Authorization')?.match(/^Bearer (\S+)$/)?.[1]
@@ -133,7 +135,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, invoiceId, invoiceNumber })
   } catch (err: any) {
-    if (shadow) {
+    if (signingKey) {
       const code = ['ORDER_IDENTITY_CONFLICT', 'FRESHBOOKS_CREATE_REQUIRES_RECONCILIATION'].includes(err.message)
         ? err.message : 'FRESHBOOKS_CREATE_FAILED_OR_UNCERTAIN'
       console.warn(code)
