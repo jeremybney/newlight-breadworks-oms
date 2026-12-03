@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getClientById, createInvoice } from '@/lib/freshbooks'
 import { getValidAccessToken } from '@/lib/freshbooks-tokens'
 
-const { fromCreate, issuerConfig, publishReceipt, validOrderId } = require('@/lib/qbo-ownership.cjs')
+const { fromCreate, issuerConfig, ownershipSigningKey, publishReceipt, validOrderId } = require('@/lib/qbo-ownership.cjs')
 
 // Lazily initialise the Admin SDK so it only runs server-side.
 // Same approach as freshbooks-tokens.ts — the regular client SDK is unreliable
@@ -22,9 +22,8 @@ function getAdminDb() {
 }
 
 export async function POST(request: NextRequest) {
-  const shadow = process.env.QBO_OWNERSHIP_MODE === 'shadow'
+  let shadow = false
   try {
-    const config = issuerConfig()
     const body = await request.json()
     const { orderId, deliveryDate, customerId, customerName, items, ccSurchargePercent } = body
 
@@ -43,6 +42,10 @@ export async function POST(request: NextRequest) {
     }
 
     const { admin, db } = getAdminDb()
+    // The Admin SDK reads server-only settings and a pinned Secret Manager key version.
+    const settings = (await db.collection('freshbooksOwnershipConfig').doc('production').get()).data()
+    shadow = Boolean(settings && settings.mode !== 'disabled')
+    const config = issuerConfig(settings)
     if (config) {
       if (!validOrderId(orderId)) return NextResponse.json({ error: 'Invalid order ID' }, { status: 400 })
       const bearer = request.headers.get('Authorization')?.match(/^Bearer (\S+)$/)?.[1]
@@ -52,6 +55,7 @@ export async function POST(request: NextRequest) {
       if (!config.staff.has(user.uid)) {
         return NextResponse.json({ error: 'Invoicing access required' }, { status: 403 })
       }
+      config.privateKey = await ownershipSigningKey(() => googleAccess(admin))
     }
 
     // Look up the customer directly from Firestore via the Admin SDK — the live record edited on the Customers page
@@ -146,13 +150,15 @@ export async function POST(request: NextRequest) {
 
 async function publish(journalRef: any, entry: any, config: any, admin: any) {
   try {
-    const generation = await publishReceipt(entry, config, async () => {
-      const token = await admin.app().options.credential.getAccessToken()
-      return token.access_token
-    })
+    const generation = await publishReceipt(entry, config, () => googleAccess(admin))
     await journalRef.update({ publication: 'verified', generation })
   } catch {
     // The native create succeeded. Retain the signed receipt for recovery and do not resubmit.
     console.warn('OWNERSHIP_PUBLICATION_PENDING', { invoiceId: entry.envelope.receipt.invoiceId })
   }
+}
+
+async function googleAccess(admin: any) {
+  const token = await admin.app().options.credential.getAccessToken()
+  return token.access_token
 }
