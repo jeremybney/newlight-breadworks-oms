@@ -17,7 +17,7 @@ const utc = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d
 const signedBytes = receipt => Buffer.from('newlight-quickbooks-ownership-v1\n' + canonical(receipt))
 const label = value => typeof value === 'string' && /^[A-Za-z0-9._-]{8,100}$/.test(value)
 
-function issuerConfig(settings, encodedPrivateKey) {
+function issuerConfig(settings) {
   if (!settings || settings.mode === 'disabled') return null
   const { mode, issuer, epoch, effectiveAt, staffUids } = settings
   if (mode !== 'shadow' || !label(issuer) || !label(epoch) || !utc(effectiveAt)) {
@@ -27,9 +27,21 @@ function issuerConfig(settings, encodedPrivateKey) {
     || !staffUids.every(uid => typeof uid === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(uid))) {
     throw new Error('OWNERSHIP_STAFF_INVALID')
   }
-  const privateKey = createPrivateKey({ key: Buffer.from(encodedPrivateKey || '', 'base64'), format: 'der', type: 'pkcs8' })
+  return { issuer, epoch, effectiveAt, staff: new Set(staffUids) }
+}
+
+async function ownershipSigningKey(access, send = fetch) {
+  const url = 'https://secretmanager.googleapis.com/v1/projects/newlight-breadworks-oms/secrets/NEWLIGHT_OMS_OWNERSHIP_SIGNING_KEY/versions/1:access'
+  const response = await send(url, {
+    headers: { Authorization: 'Bearer ' + await access() }, redirect: 'error', signal: AbortSignal.timeout(8000),
+  })
+  if (!response.ok) throw new Error('OWNERSHIP_KEY_UNAVAILABLE')
+  const { payload } = await response.json()
+  if (typeof payload?.data !== 'string' || payload.data.length > 256) throw new Error('OWNERSHIP_KEY_INVALID')
+  const encodedPrivateKey = Buffer.from(payload.data, 'base64').toString('ascii')
+  const privateKey = createPrivateKey({ key: Buffer.from(encodedPrivateKey, 'base64'), format: 'der', type: 'pkcs8' })
   if (privateKey.asymmetricKeyType !== 'ed25519') throw new Error('OWNERSHIP_CONFIG_INVALID')
-  return { issuer, epoch, effectiveAt, privateKey, staff: new Set(staffUids) }
+  return privateKey
 }
 
 function fromCreate(config, { orderId, customerId, invoice, requestBytes, responseBytes, startedAt, recordedAt }) {
@@ -83,4 +95,4 @@ async function publishReceipt(entry, config, access, send = fetch) {
   return metadata.generation
 }
 
-module.exports = { fromCreate, issuerConfig, publishReceipt, validOrderId }
+module.exports = { fromCreate, issuerConfig, ownershipSigningKey, publishReceipt, validOrderId }
