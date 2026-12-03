@@ -114,8 +114,11 @@ export async function createInvoice(
     items: InvoiceLineItem[]
     notes?: string
     ccSurchargePercent?: number
-  }
-): Promise<{ invoiceId: string; invoiceNumber: string }> {
+  },
+  captureEvidence?: boolean
+): Promise<{ invoiceId: string; invoiceNumber: string; evidence?: {
+  invoice: any; requestBytes: string; responseBytes: string; startedAt: string; recordedAt: string
+} }> {
   const lines = params.items.map(item => {
     const lineTotal = item.unit_cost * item.quantity
     const applyCcFee = !!params.ccSurchargePercent
@@ -148,6 +151,8 @@ export async function createInvoice(
     invoiceBody.invoice.email = params.invoiceEmail
   }
 
+  const requestBytes = JSON.stringify(invoiceBody)
+  const startedAt = new Date().toISOString()
   const res = await fetch(
     `${FB_API_BASE}/accounting/account/${FB_ACCOUNT_ID}/invoices/invoices`,
     {
@@ -157,7 +162,7 @@ export async function createInvoice(
         'Content-Type': 'application/json',
         'Api-Version': 'alpha',
       },
-      body: JSON.stringify(invoiceBody),
+      body: requestBytes,
     }
   )
 
@@ -166,10 +171,13 @@ export async function createInvoice(
     throw new Error(`Failed to create invoice: ${err}`)
   }
 
-  const data = await res.json()
+  const responseBytes = await res.text()
+  const recordedAt = new Date().toISOString()
+  const data = JSON.parse(responseBytes)
   const invoice = data.response.result.invoice
   return {
-    invoiceId: String(invoice.id),
+    invoiceId: String(invoice.invoiceid ?? invoice.id),
     invoiceNumber: invoice.invoice_number,
+    ...(captureEvidence ? { evidence: { invoice, requestBytes, responseBytes, startedAt, recordedAt } } : {}),
   }
 }

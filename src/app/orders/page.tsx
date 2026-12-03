@@ -8,6 +8,7 @@ import { Customer, OrderItem } from '@/types'
 import { format, addDays, addWeeks, addMonths, parseISO, isAfter, getDay, differenceInCalendarDays } from 'date-fns'
 import toast from 'react-hot-toast'
 import { useAuth } from '@/lib/auth-context'
+import { auth } from '@/lib/firebase'
 import {
   Search, ChevronDown, ChevronRight, Plus, Minus,
   Calendar, RefreshCw, X, CheckCircle, Loader2, Fuel, CreditCard
@@ -204,9 +205,10 @@ export default function OrdersPage() {
         ccSurchargePercent: ccSurcharge ? ccPercent : undefined,
         items: fbItems,
       }
+      const idToken = await auth.currentUser?.getIdToken()
       fetch('/api/freshbooks/invoice', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
         body: JSON.stringify(fbPayload),
       }).then(async r => {
         const d = await r.json()
