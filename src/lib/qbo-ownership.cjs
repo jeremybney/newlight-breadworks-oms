@@ -17,17 +17,19 @@ const utc = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d
 const signedBytes = receipt => Buffer.from('newlight-quickbooks-ownership-v1\n' + canonical(receipt))
 const label = value => typeof value === 'string' && /^[A-Za-z0-9._-]{8,100}$/.test(value)
 
-function issuerConfig(env = process.env) {
-  if (env.QBO_OWNERSHIP_MODE !== 'shadow') return null
-  const { QBO_OWNERSHIP_ISSUER: issuer, QBO_OWNERSHIP_EPOCH: epoch, QBO_OWNERSHIP_EFFECTIVE_AT: effectiveAt } = env
-  if (!label(issuer) || !label(epoch) || !utc(effectiveAt)) throw new Error('OWNERSHIP_CONFIG_INVALID')
-  const staff = new Set((env.QBO_OWNERSHIP_STAFF_UIDS || '').split(',').map(uid => uid.trim()).filter(Boolean))
-  if (!staff.size || ![...staff].every(uid => /^[A-Za-z0-9_-]{1,128}$/.test(uid))) {
+function issuerConfig(settings, encodedPrivateKey) {
+  if (!settings || settings.mode === 'disabled') return null
+  const { mode, issuer, epoch, effectiveAt, staffUids } = settings
+  if (mode !== 'shadow' || !label(issuer) || !label(epoch) || !utc(effectiveAt)) {
+    throw new Error('OWNERSHIP_CONFIG_INVALID')
+  }
+  if (!Array.isArray(staffUids) || !staffUids.length
+    || !staffUids.every(uid => typeof uid === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(uid))) {
     throw new Error('OWNERSHIP_STAFF_INVALID')
   }
-  const privateKey = createPrivateKey({ key: Buffer.from(env.QBO_OWNERSHIP_PRIVATE_KEY || '', 'base64'), format: 'der', type: 'pkcs8' })
+  const privateKey = createPrivateKey({ key: Buffer.from(encodedPrivateKey || '', 'base64'), format: 'der', type: 'pkcs8' })
   if (privateKey.asymmetricKeyType !== 'ed25519') throw new Error('OWNERSHIP_CONFIG_INVALID')
-  return { issuer, epoch, effectiveAt, privateKey, staff }
+  return { issuer, epoch, effectiveAt, privateKey, staff: new Set(staffUids) }
 }
 
 function fromCreate(config, { orderId, customerId, invoice, requestBytes, responseBytes, startedAt, recordedAt }) {
