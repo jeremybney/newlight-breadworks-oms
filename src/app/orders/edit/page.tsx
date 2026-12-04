@@ -3,7 +3,7 @@ import { useState, useEffect } from 'react'
 import AppShell from '@/components/layout/AppShell'
 import { ordersService, customersService } from '@/lib/db'
 import { useProducts } from '@/lib/useProducts'
-import { Order, Customer, OrderItem } from '@/types'
+import { Order, Customer, OrderItem, DoughCategory } from '@/types'
 import { format, addDays } from 'date-fns'
 import { Search, ChevronDown, ChevronRight, Plus, Minus, Save, Loader2, X, AlertTriangle, CheckCircle, XCircle } from 'lucide-react'
 import toast from 'react-hot-toast'
@@ -101,15 +101,18 @@ export default function EditOrdersPage() {
       const updatedItems: OrderItem[] = Object.entries(editItems)
         .filter(([_, v]) => v.qty > 0)
         .map(([productId, { qty, slicing }]) => {
-          const product = products.find(p => p.id === productId)!
-          const unitPrice = customer?.pricing?.[productId] || selectedOrder.items.find(i => i.productId === productId)?.unitPrice || 0
+          const product = products.find(p => p.id === productId)
+          const existing = selectedOrder.items.find(i => i.productId === productId)
+          // A product that is no longer in the product list (inactive, renamed or reset) keeps the name,
+          // category and price already on the order, so the order can still be saved.
+          const unitPrice = customer?.pricing?.[productId] || existing?.unitPrice || 0
           return {
             productId,
-            productName: product.name,
-            category: product.category,
+            productName: product?.name || existing?.productName || productId,
+            category: (product?.category || existing?.category || '') as DoughCategory,
             quantity: qty,
             unitPrice,
-            slicing,
+            slicing: slicing || '',
           }
         })
 
@@ -128,8 +131,9 @@ export default function EditOrdersPage() {
         : 'Order updated successfully')
       setSelectedOrder(null)
       setEditItems({})
-    } catch {
-      toast.error('Failed to update order')
+    } catch (e: any) {
+      console.error('Order update failed', e)
+      toast.error('Failed to update order' + (e?.message ? ': ' + String(e.message).slice(0, 120) : ''))
     } finally {
       setSaving(false)
     }
