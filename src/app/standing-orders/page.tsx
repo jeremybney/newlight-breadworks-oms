@@ -5,7 +5,7 @@ import { useAuth } from '@/lib/auth-context'
 import { useProducts } from '@/lib/useProducts'
 import { customersService } from '@/lib/db'
 import { standingDb } from '@/lib/standingOrdersDb'
-import { PlanCustomer, Plan, StandingItem, WEEKDAY_LABELS, planStandingOrders } from '@/lib/standingOrders'
+import { PlanCustomer, Plan, StandingItem, WEEKDAY_LABELS, buildOrderFor, planStandingOrders } from '@/lib/standingOrders'
 import type { Customer } from '@/types'
 import { addDays, format, parseISO } from 'date-fns'
 import toast from 'react-hot-toast'
@@ -32,6 +32,9 @@ export default function StandingOrdersPage() {
   const [plan, setPlan] = useState<Plan | null>(null)
   const [planDates, setPlanDates] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
+  const [view, setView] = useState<'edit' | 'all' | 'day'>('edit')
+  const [search, setSearch] = useState('')
+  const [dayDate, setDayDate] = useState(format(addDays(new Date(), 1), 'yyyy-MM-dd'))
 
   const [loadError, setLoadError] = useState('')
   const reload = async () => {
@@ -119,6 +122,41 @@ export default function StandingOrdersPage() {
     } catch { toast.error('Something failed part-way. Run the preview again to see what is left.') } finally { setBusy(false) }
   }
 
+  // ── overview data ──
+  const describeItem = (r: StandingItem) => {
+    const days = DAY_ORDER.filter(d => (r.qty?.[String(d)] || 0) > 0).map(d => `${WEEKDAY_LABELS[d]} ${r.qty[String(d)]}`).join(', ')
+    const notes: string[] = []
+    if (r.paused) notes.push('paused')
+    if (r.startDate) notes.push('from ' + r.startDate)
+    if (r.endDate) notes.push('until ' + r.endDate)
+    if (r.onlyDates?.length) notes.push('only ' + r.onlyDates.join(', '))
+    return { days: days || 'no quantities', notes }
+  }
+  const q = search.trim().toLowerCase()
+  const overview = standingCustomerIds.map(id => {
+    const name = customerById.get(id)?.name || items.find(i => i.customerId === id)?.customerName || ''
+    const its = items.filter(i => i.customerId === id).sort((a, b) => a.productName.localeCompare(b.productName) || (a.startDate || '').localeCompare(b.startDate || ''))
+    const hit = !q || name.toLowerCase().includes(q) || its.some(i => i.productName.toLowerCase().includes(q))
+    return { id, name, its, hit }
+  }).filter(o => o.hit)
+  const dayOrders = useMemo(() => {
+    const out: { customer: string; lines: { name: string; qty: number }[] }[] = []
+    const byCust = new Map<string, StandingItem[]>()
+    items.forEach(i => byCust.set(i.customerId, [...(byCust.get(i.customerId) || []), i]))
+    byCust.forEach((its, cid) => {
+      const c = customerById.get(cid); if (!c) return
+      const pc: PlanCustomer = { id: c.id, name: c.name, pricing: c.pricing, slicing: c.slicing, fuelSurchargeDefault: c.fuelSurchargeDefault, ccSurchargeDefault: c.ccSurchargeDefault }
+      const o = buildOrderFor(its, pc, productById, dayDate)
+      if (o) out.push({ customer: c.name, lines: o.items.map(l => ({ name: l.productName, qty: l.quantity })) })
+    })
+    return out.sort((a, b) => a.customer.localeCompare(b.customer))
+  }, [items, customerById, productById, dayDate])
+  const dayTotals = useMemo(() => {
+    const t = new Map<string, number>()
+    dayOrders.forEach(o => o.lines.forEach(l => t.set(l.name, (t.get(l.name) || 0) + l.qty)))
+    return Array.from(t.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+  }, [dayOrders])
+
   if (!isAdmin) return <AppShell><div className="card p-8 max-w-lg">Standing orders are for admins.</div></AppShell>
   const addable = customers.filter(c => !standingCustomerIds.includes(c.id)).sort((a, b) => a.name.localeCompare(b.name))
   const sel = customerById.get(selected)
@@ -157,8 +195,63 @@ export default function StandingOrdersPage() {
         )}
       </div>
 
+      <div className="flex gap-2 mb-4">
+        {([['edit', 'Edit by customer'], ['all', 'All standing orders'], ['day', 'By day']] as const).map(([k, label]) => (
+          <button key={k} onClick={() => setView(k)} className={view === k ? 'btn-primary' : 'btn-secondary'}>{label}</button>
+        ))}
+      </div>
+
+      {view === 'all' && (
+        <div className="card p-4">
+          <input className="input w-full md:w-80 mb-3" placeholder="Search a customer or product…" value={search} onChange={e => setSearch(e.target.value)} />
+          <div className="text-xs text-bark-800/60 mb-3">{overview.length} customer{overview.length === 1 ? '' : 's'}</div>
+          {overview.map(o => (
+            <div key={o.id} className="mb-4">
+              <button className="font-display text-base underline-offset-2 hover:underline" onClick={() => { setSelected(o.id); setView('edit') }}>{o.name}</button>
+              <ul className="ml-4 mt-1 text-sm">
+                {o.its.map(r => { const d = describeItem(r); return (
+                  <li key={r.id} style={{ opacity: r.paused ? 0.55 : 1 }}>
+                    <b>{r.productName}</b>: {d.days}{d.notes.length ? <span className="text-bark-800/60"> ({d.notes.join('; ')})</span> : null}
+                  </li>
+                ) })}
+              </ul>
+            </div>
+          ))}
+          {!overview.length && <div className="text-sm text-bark-800/60">Nothing matches.</div>}
+        </div>
+      )}
+
+      {view === 'day' && (
+        <div className="card p-4">
+          <div className="flex flex-wrap items-center gap-3 mb-3">
+            <span className="text-sm">Deliveries on</span>
+            <input type="date" className="input w-44" value={dayDate} onChange={e => setDayDate(e.target.value)} />
+            <span className="text-sm text-bark-800/60">{format(parseISO(dayDate), 'EEEE')}. Respects start/end dates, pauses and specific dates.</span>
+          </div>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <div className="font-semibold text-sm mb-1">{dayOrders.length} customer{dayOrders.length === 1 ? '' : 's'}</div>
+              {dayOrders.map(o => (
+                <div key={o.customer} className="mb-2 text-sm">
+                  <b>{o.customer}</b>
+                  <div className="ml-4 text-bark-800/80">{o.lines.map(l => `${l.name} ${l.qty}`).join(' · ')}</div>
+                </div>
+              ))}
+              {!dayOrders.length && <div className="text-sm text-bark-800/60">No standing orders for this date.</div>}
+            </div>
+            <div>
+              <div className="font-semibold text-sm mb-1">Totals by product</div>
+              <table className="text-sm"><tbody>
+                {dayTotals.map(([n, t]) => <tr key={n}><td className="pr-4">{n}</td><td className="text-right font-semibold">{t}</td></tr>)}
+              </tbody></table>
+              {dayTotals.length > 0 && <div className="text-sm mt-2 pt-2 border-t border-wheat-400/30"><b>{dayTotals.reduce((s, [, t]) => s + t, 0)}</b> units in total</div>}
+            </div>
+          </div>
+        </div>
+      )}
+
       {loadError && <div className="card p-3 mb-4 text-sm" style={{ color: '#c0392b' }}>Could not load everything: {loadError}</div>}
-      {loading ? <div className="card p-6">Loading…</div> : (
+      {view !== 'edit' ? null : loading ? <div className="card p-6">Loading…</div> : (
         <div className="grid gap-4 md:grid-cols-[240px_1fr]">
           <div className="card p-3">
             <div className="text-xs text-bark-800/60 mb-2">Customers with standing orders ({standingCustomerIds.length})</div>
