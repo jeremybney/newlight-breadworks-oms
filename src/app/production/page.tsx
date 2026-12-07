@@ -6,6 +6,7 @@ import { ordersService, computeProductionSummary, productsService } from '@/lib/
 import { PRODUCTS } from '@/lib/products'
 import { useProducts } from '@/lib/useProducts'
 import MixLog from '@/components/MixLog'
+import { checkProduction, CheckProduct } from '@/lib/productCheck'
 // Products that are really the same shape/dough, just pre-sliced differently at
 // the customer's request (e.g. "Milk Bread (Large)" vs "Milk Bread Large (Thick
 // Sliced)"), should combine on the Shape Sheet and Slice Sheet. Rather than
@@ -156,6 +157,15 @@ export default function ProductionPage() {
       if (!sliceSummary[targetId]) sliceSummary[targetId] = { thSliced: 0, sliced: 0 }
       sliceSummary[targetId][bucket] += item.quantity
     })
+  })
+
+  // Production check: ordered items that will not be on the Shape Sheet (also means they are not on what the bakers shape).
+  const productCheckIssues = Object.keys(productData).length === 0 ? [] : checkProduction(activeOrders, (id): CheckProduct | undefined => {
+    const p = products.find(x => x.id === id)
+    const d = productData[id]
+    if (!p && !d) return undefined
+    if (!p) return { id, category: d?.category, isSchripps: d?.isSchripps, active: false }
+    return { id, name: p.name, category: p.category, active: p.active, isSchripps: d?.isSchripps ?? p.isSchripps }
   })
 
   const totalThSliced = Object.values(sliceSummary).reduce((s, v) => s + v.thSliced, 0)
@@ -415,6 +425,19 @@ export default function ProductionPage() {
             )}
           </div>
         </div>
+
+        {productCheckIssues.length > 0 && (
+          <div className="no-print mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900">
+            <div className="font-semibold mb-1">⚠ Production check: {productCheckIssues.length} ordered item{productCheckIssues.length > 1 ? 's' : ''} will not match the Shape Sheet</div>
+            <ul className="list-disc ml-5 space-y-1">
+              {productCheckIssues.map(i => (
+                <li key={i.kind + i.productId}>
+                  <b>{i.productName}</b> ({i.qty}) for {i.customers.join(', ')}. <span className="opacity-80">{i.reason}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {/* Tabs */}
         <div className="flex gap-0 mb-6 no-print border-b border-wheat-400/30 overflow-x-auto">
