@@ -45,6 +45,7 @@ export interface ExistingOrder {
 export interface PlanOrder {
   customerId: string; customerName: string; deliveryDate: string
   items: PlanItem[]; totalAmount: number; sig: string; zeroPriced: string[]
+  fuelSurcharge: number; ccSurchargePercent: number | null
 }
 export interface Plan {
   create: PlanOrder[]
@@ -91,6 +92,7 @@ export function buildOrderFor(
   return {
     customerId: customer.id, customerName: customer.name, deliveryDate: date,
     items: lines, totalAmount: subtotal + fuel + cc, sig: sigOf(lines), zeroPriced,
+    fuelSurcharge: fuel, ccSurchargePercent: customer.ccSurchargeDefault ? CC_PERCENT : null,
   }
 }
 
@@ -149,6 +151,7 @@ export function orderDocFor(o: PlanOrder) {
     customerId: o.customerId, customerName: o.customerName, deliveryDate: o.deliveryDate,
     items: o.items, status: 'confirmed', isRecurring: false, notes: 'Standing order',
     createdBy: 'standing-orders', totalAmount: o.totalAmount,
+    fuelSurcharge: o.fuelSurcharge, ccSurchargePercent: o.ccSurchargePercent,
     source: 'standing', standingSig: o.sig,
   }
 }
