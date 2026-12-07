@@ -1,13 +1,11 @@
-// Scheduled function: standing orders (the weekly order sheet) -> real orders -> FreshBooks invoices.
+// Scheduled function: standing orders (the weekly order sheet) -> real orders. (Invoices are made by invoice-orders.ts.)
 // Runs every day at 12 PM Eastern (cron fires at 16 and 17 UTC; the code acts only when the Eastern hour is 12).
 //   1. FRIDAY: creates next week's orders (Monday through Sunday) from the standing items.
 //   2. EVERY DAY: auto-created orders that nobody has edited and that are not invoiced follow later changes to the
 //      standing items (quantity change, pause, end date). Orders edited by hand or already invoiced are never touched.
-//   3. EVERY DAY: creates the FreshBooks invoice for auto-created orders that deliver TOMORROW (the day before delivery),
-//      using the same invoice route the New Order page uses.
 // Then emails Ren and admin@ a summary (Fridays and manual runs always; other days only when something happened).
 // A run started by hand ("Run now") at any other time of day does the same work and always emails.
-import { Plan, PlanCustomer, PlanProduct, StandingItem, orderDocFor, planStandingOrders, FUEL_SURCHARGE, CC_PERCENT } from '../../src/lib/standingOrders'
+import { Plan, PlanCustomer, PlanProduct, StandingItem, orderDocFor, planStandingOrders } from '../../src/lib/standingOrders'
 import { PRODUCTS as STATIC_PRODUCTS } from '../../src/lib/products'
 
 const RECIPIENTS = ['ren@newlightbread.com', 'admin@newlightbread.com']
@@ -37,12 +35,11 @@ function getAdminDb() {
 export interface RunResult {
   plan: Plan
   applied: { created: number; updated: number; cancelled: number }
-  invoices: { ok: string[]; failed: { who: string; error: string }[] }
 }
 
 /** The whole job for one run date (YYYY-MM-DD, Eastern). Exported so it can be tested with a fake database. */
 export async function runStandingOrders(
-  db: any, today: string, opts: { createNextWeek: boolean; postInvoice: (body: any) => Promise<{ ok: boolean; invoiceNumber?: string; error?: string }> },
+  db: any, today: string, opts: { createNextWeek: boolean },
 ): Promise<RunResult> {
   const tomorrow = addDaysIso(today, 1)
   // sync window: tomorrow through two weeks out. New orders may only be created in next week's Monday-Sunday (Fridays).
@@ -76,42 +73,19 @@ export async function runStandingOrders(
   }
   for (const c of plan.cancel) { await db.collection('orders').doc(c.id).update({ status: 'cancelled' }); applied.cancelled++ }
 
-  // FreshBooks invoices for auto-created orders delivering tomorrow
-  const invoices: RunResult['invoices'] = { ok: [], failed: [] }
-  const tSnap = await db.collection('orders').where('deliveryDate', '==', tomorrow).get()
-  const custById = new Map(customers.map(c => [c.id, c]))
-  for (const d of tSnap.docs) {
-    const o = { id: d.id, ...d.data() } as any
-    if (o.source !== 'standing' || o.status === 'cancelled' || o.freshbooksInvoiceId || !(o.items || []).length) continue
-    const c: any = custById.get(o.customerId)
-    const who = `${o.customerName} (${o.deliveryDate})`
-    const fbItems = o.items.map((i: any) => ({ name: i.productName, quantity: i.quantity, unitPrice: i.unitPrice, slicing: i.slicing || '' }))
-    if (c?.fuelSurchargeDefault) fbItems.push({ name: 'Fuel Surcharge', quantity: 1, unitPrice: FUEL_SURCHARGE, slicing: '' })
-    const r = await opts.postInvoice({
-      orderId: o.id, deliveryDate: o.deliveryDate, customerId: o.customerId, customerName: o.customerName,
-      customerEmail: c?.email || '', ccSurchargePercent: c?.ccSurchargeDefault ? CC_PERCENT : undefined, items: fbItems,
-    })
-    if (r.ok) { invoices.ok.push(`${who} #${r.invoiceNumber || ''}`.trim()); await db.collection('orders').doc(o.id).update({ invoiceError: null }) }
-    else { invoices.failed.push({ who, error: r.error || 'unknown error' }); await db.collection('orders').doc(o.id).update({ invoiceError: String(r.error || 'unknown error').slice(0, 300) }) }
-  }
-  return { plan, applied, invoices }
+  return { plan, applied }
 }
 
 function summaryMail(r: RunResult, today: string, friday: boolean, manual: boolean) {
-  const { plan, applied, invoices } = r
+  const { plan, applied } = r
   const li = (xs: string[]) => xs.length ? `<ul>${xs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''
   const zero = plan.create.filter(o => o.zeroPriced.length).map(o => `${o.customerName} ${o.deliveryDate}: no price for ${o.zeroPriced.join(', ')}`)
   const parts: string[] = []
   parts.push(`<p>Standing orders, run for ${today}${manual ? ' (test run)' : ''}.</p>`)
   parts.push(`<p><b>${applied.created}</b> order(s) created, <b>${applied.updated}</b> updated, <b>${applied.cancelled}</b> cancelled, ${plan.unchanged} already correct.</p>`)
   if (zero.length) parts.push(`<p><b>Check prices:</b></p>${li(zero)}`)
-  if (invoices.ok.length || invoices.failed.length) {
-    parts.push(`<p><b>Invoices for tomorrow's deliveries:</b> ${invoices.ok.length} created${invoices.failed.length ? `, <span style="color:#c0392b">${invoices.failed.length} FAILED</span>` : ''}.</p>`)
-    if (invoices.failed.length) parts.push(li(invoices.failed.map(f => `${f.who}: ${f.error}`)))
-  }
   if ((friday || manual) && plan.skipped.length) parts.push(`<p><b>Not created or changed (${plan.skipped.length}):</b></p>${li(plan.skipped.slice(0, 60).map(s => `${s.customerName} ${s.deliveryDate}: ${s.reason}`))}`)
-  const subject = invoices.failed.length ? `Standing orders: ${invoices.failed.length} invoice(s) FAILED`
-    : friday ? `Standing orders: ${applied.created} orders created for next week` : `Standing orders: ${applied.updated + applied.cancelled} changed, ${invoices.ok.length} invoiced`
+  const subject = friday ? `Standing orders: ${applied.created} orders created for next week` : `Standing orders: ${applied.updated + applied.cancelled} changed`
   return { subject, html: parts.join('\n'), text: parts.join('\n').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') }
 }
 
@@ -120,18 +94,10 @@ export const handler = async () => {
   const manual = now.minute > 1
   if (!manual && now.hour !== RUN_HOUR_ET) { console.log(`Skipping - ET hour ${now.hour} is not ${RUN_HOUR_ET}.`); return { statusCode: 200, body: 'Not the run time' } }
   const friday = now.weekday === CREATE_WEEKDAY
-  const base = (process.env.URL || process.env.SITE_URL || '').replace(/\/$/, '')
-  const postInvoice = async (body: any) => {
-    try {
-      const res = await fetch(`${base}/api/freshbooks/invoice`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      const d: any = await res.json().catch(() => ({}))
-      return res.ok && d.invoiceNumber ? { ok: true, invoiceNumber: String(d.invoiceNumber) } : { ok: false, error: d.error || `status ${res.status}` }
-    } catch (e: any) { return { ok: false, error: e?.message || 'request failed' } }
-  }
   try {
-    const result = await runStandingOrders(getAdminDb(), now.date, { createNextWeek: friday, postInvoice })
+    const result = await runStandingOrders(getAdminDb(), now.date, { createNextWeek: friday })
     const a = result.applied
-    const worthEmail = manual || friday || a.updated + a.cancelled + a.created > 0 || result.invoices.ok.length > 0 || result.invoices.failed.length > 0
+    const worthEmail = manual || friday || a.updated + a.cancelled + a.created > 0
     if (worthEmail) {
       const m = summaryMail(result, now.date, friday, manual)
       const { Resend } = require('resend')
@@ -141,7 +107,7 @@ export const handler = async () => {
       })
       if (error) throw new Error(`Resend error: ${error.message}`)
     }
-    console.log(`standing-orders: created ${a.created}, updated ${a.updated}, cancelled ${a.cancelled}, invoices ${result.invoices.ok.length} ok / ${result.invoices.failed.length} failed`)
+    console.log(`standing-orders: created ${a.created}, updated ${a.updated}, cancelled ${a.cancelled}`)
     return { statusCode: 200, body: 'ok' }
   } catch (err: any) {
     console.error('standing-orders failed:', err.message, err.stack)

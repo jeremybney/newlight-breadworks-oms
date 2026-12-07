@@ -8,6 +8,7 @@ import { format, addDays } from 'date-fns'
 import { Search, ChevronDown, ChevronRight, Plus, Minus, Save, Loader2, X, AlertTriangle, CheckCircle, XCircle } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuth } from '@/lib/auth-context'
+import { invoiceBodyForOrder } from '@/lib/invoicing'
 
 const SLICING_OPTIONS = ['', 'Sliced', 'TH Sliced', '1" Sliced', 'No Slice']
 
@@ -137,6 +138,21 @@ export default function EditOrdersPage() {
     } finally {
       setSaving(false)
     }
+  }
+
+  const handleInvoiceNow = async () => {
+    if (!selectedOrder) return
+    if ((selectedOrder as any).freshbooksInvoiceId) return toast.error('This order already has an invoice')
+    if (!window.confirm('Create the FreshBooks invoice for the saved order now? Unsaved changes on this screen are not included.')) return
+    try {
+      const body = invoiceBodyForOrder(selectedOrder as any, customers.get(selectedOrder.customerId))
+      const res = await fetch('/api/freshbooks/invoice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const d: any = await res.json().catch(() => ({}))
+      if (res.ok && d.invoiceNumber) {
+        toast.success(`Invoice ${d.invoiceNumber} created`)
+        setSelectedOrder({ ...(selectedOrder as any), freshbooksInvoiceId: d.invoiceId || d.invoiceNumber, freshbooksInvoiceNumber: d.invoiceNumber })
+      } else toast.error(`FreshBooks: ${d.error || 'status ' + res.status}`)
+    } catch { toast.error('Could not reach FreshBooks') }
   }
 
   const handleCancel = async () => {
@@ -275,6 +291,9 @@ export default function EditOrdersPage() {
                   <div className="text-xs text-bark-800/50 font-mono">Order Total</div>
                   <div className="font-display text-xl text-bark-900">${editTotal.toFixed(2)}</div>
                 </div>
+                {(selectedOrder as any).freshbooksInvoiceId
+                  ? <span className="text-xs font-mono text-bark-800/60 mr-1">Invoice {(selectedOrder as any).freshbooksInvoiceNumber || ''}</span>
+                  : <button onClick={handleInvoiceNow} className="btn-secondary text-sm">Invoice now</button>}
                 <button onClick={() => setShowCancelConfirm(true)}
                   className="btn-danger flex items-center gap-1.5 text-sm">
                   <XCircle className="w-4 h-4" /> Cancel Order

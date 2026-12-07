@@ -2,13 +2,13 @@
 import { useState, useEffect } from 'react'
 import AppShell from '@/components/layout/AppShell'
 import { customersService, ordersService, recurringService, sendToZapier } from '@/lib/db'
+import { invoiceDueDate, isInvoiceDue, todayET } from '@/lib/invoicing'
 import { useProducts } from '@/lib/useProducts'
 import { DOUGH_CATEGORIES } from '@/types'
 import { Customer, OrderItem } from '@/types'
 import { format, addDays, addWeeks, addMonths, parseISO, isAfter, getDay, differenceInCalendarDays } from 'date-fns'
 import toast from 'react-hot-toast'
 import { useAuth } from '@/lib/auth-context'
-import { auth } from '@/lib/firebase'
 import {
   Search, ChevronDown, ChevronRight, Plus, Minus,
   Calendar, RefreshCw, X, CheckCircle, Loader2, Fuel, CreditCard
@@ -195,7 +195,10 @@ export default function OrdersPage() {
         notes,
         createdBy: appUser?.id || '',
         totalAmount,
-      })
+        // saved so the invoice can be created later (the day before delivery) with the same surcharges
+        fuelSurcharge: fuelTotal,
+        ccSurchargePercent: ccSurcharge ? ccPercent : null,
+      } as any)
       const fbPayload = {
         orderId,
         deliveryDate: date,
@@ -205,16 +208,21 @@ export default function OrdersPage() {
         ccSurchargePercent: ccSurcharge ? ccPercent : undefined,
         items: fbItems,
       }
-      const idToken = await auth.currentUser?.getIdToken()
-      fetch('/api/freshbooks/invoice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
-        body: JSON.stringify(fbPayload),
-      }).then(async r => {
-        const d = await r.json()
-        if (d.invoiceNumber) toast.success(`Invoice ${d.invoiceNumber} created for ${date}`)
-        else if (d.error) toast.error(`FreshBooks (${date}): ${d.error}`)
-      }).catch(() => toast.error(`FreshBooks invoice failed for ${date} — check console`))
+      // The invoice is created automatically at 12:00 AM the day before delivery. An order entered after
+      // that moment is invoiced right away.
+      if (isInvoiceDue(date, todayET())) {
+        fetch('/api/freshbooks/invoice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(fbPayload),
+        }).then(async r => {
+          const d = await r.json()
+          if (d.invoiceNumber) toast.success(`Invoice ${d.invoiceNumber} created for ${date}`)
+          else if (d.error) toast.error(`FreshBooks (${date}): ${d.error}`)
+        }).catch(() => toast.error(`FreshBooks invoice failed for ${date} — check console`))
+      } else if (!isRecurring) {
+        toast(`Invoice will be created automatically on ${invoiceDueDate(date)} at 12:00 AM`)
+      }
     }
 
     if (isRecurring) {

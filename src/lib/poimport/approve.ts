@@ -32,6 +32,8 @@ export interface OrderDraft {
   poNumber: string | null
   sourceEmailId: string | null
   source: 'email'
+  fuelSurcharge: number              // dollars; the invoice is created later from the order, so it is saved on it
+  ccSurchargePercent: number | null
 }
 
 export interface DraftSummary {
@@ -95,6 +97,7 @@ export function buildOrderDraft(
       notes: pv.poNumber ? `PO ${pv.poNumber}` : '',
       createdBy: opts.createdBy, totalAmount: total,
       poNumber: pv.poNumber || null, sourceEmailId: opts.sourceEmailId, source: 'email',
+      fuelSurcharge: fuel, ccSurchargePercent: cc > 0 ? CC_SURCHARGE_PERCENT : null,
     },
   }
 }
