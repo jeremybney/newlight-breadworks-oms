@@ -33,13 +33,21 @@ export default function StandingOrdersPage() {
   const [planDates, setPlanDates] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
 
+  const [loadError, setLoadError] = useState('')
   const reload = async () => {
-    const [c, s] = await Promise.all([customersService.getAll(), standingDb.getAll()])
-    setCustomers(c); setItems(s); setDirty(new Set())
+    // Customers and standing items load separately, so a problem with one never empties the other.
+    const [c, s] = await Promise.allSettled([customersService.getAll(), standingDb.getAll()])
+    if (c.status === 'fulfilled') setCustomers(c.value)
+    if (s.status === 'fulfilled') setItems(s.value)
+    const errs: string[] = []
+    if (c.status === 'rejected') errs.push('customers: ' + (c.reason?.message || 'could not load'))
+    if (s.status === 'rejected') errs.push('standing orders: ' + (s.reason?.message || 'could not load') + ' (check the Firestore rules for standingOrders)')
+    setLoadError(errs.join(' | '))
+    setDirty(new Set())
   }
   useEffect(() => {
     if (!isAdmin) return
-    reload().catch(() => toast.error('Could not load standing orders')).finally(() => setLoading(false))
+    reload().finally(() => setLoading(false))
   }, [isAdmin])
 
   const customerById = useMemo(() => new Map(customers.map(c => [c.id, c])), [customers])
@@ -112,7 +120,7 @@ export default function StandingOrdersPage() {
   }
 
   if (!isAdmin) return <AppShell><div className="card p-8 max-w-lg">Standing orders are for admins.</div></AppShell>
-  const addable = customers.filter(c => c.active !== false && !standingCustomerIds.includes(c.id)).sort((a, b) => a.name.localeCompare(b.name))
+  const addable = customers.filter(c => !standingCustomerIds.includes(c.id)).sort((a, b) => a.name.localeCompare(b.name))
   const sel = customerById.get(selected)
 
   return (
@@ -149,6 +157,7 @@ export default function StandingOrdersPage() {
         )}
       </div>
 
+      {loadError && <div className="card p-3 mb-4 text-sm" style={{ color: '#c0392b' }}>Could not load everything: {loadError}</div>}
       {loading ? <div className="card p-6">Loading…</div> : (
         <div className="grid gap-4 md:grid-cols-[240px_1fr]">
           <div className="card p-3">
@@ -163,7 +172,7 @@ export default function StandingOrdersPage() {
             </div>
             <select className="input w-full mb-2" value={addCustomerId} onChange={e => setAddCustomerId(e.target.value)}>
               <option value="">Add a customer…</option>
-              {addable.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              {addable.map(c => <option key={c.id} value={c.id}>{c.name}{c.active === false ? ' (inactive)' : ''}</option>)}
             </select>
             <button className="btn-secondary w-full" onClick={startCustomer} disabled={!addCustomerId}>Add</button>
           </div>
