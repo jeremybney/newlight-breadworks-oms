@@ -21,6 +21,9 @@
 [functions."inbox-check"]
   schedule = "*/15 * * * *"
 
+[functions."invoice-orders"]
+  schedule = "5 4,5 * * *"
+
 [functions."standing-orders"]
   schedule = "0 16,17 * * *"
 
