@@ -5,7 +5,7 @@ import { useAuth } from '@/lib/auth-context'
 import {
   ClipboardList, BarChart2, Settings, Printer,
   FlaskConical, LogOut, Wheat, ChevronRight,
-  TrendingUp, Edit3, Package, FileSpreadsheet, X, Gauge, FileInput, Scale, LineChart,
+  TrendingUp, Edit3, Package, FileSpreadsheet, X, Gauge, FileInput, Scale, LineChart, CalendarClock,
 } from 'lucide-react'
 import { useEffect } from 'react'
 
@@ -22,6 +22,7 @@ const NAV_ITEMS = [
   { href: '/labor',           label: 'Labor',        icon: Gauge,           roles: ['admin'] },
   { href: '/ingredients',     label: 'Ingredients',  icon: Scale,           roles: ['admin'] },
   { href: '/admin',           label: 'Customers',    icon: Settings,        roles: ['admin'] },
+  { href: '/standing-orders', label: 'Standing Orders', icon: CalendarClock, roles: ['admin'] },
   { href: '/admin/products',  label: 'Products',     icon: Package,         roles: ['admin'] },
 ]
 
