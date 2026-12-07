@@ -158,7 +158,7 @@ export default function StandingOrdersPage() {
   }, [dayOrders])
 
   if (!isAdmin) return <AppShell><div className="card p-8 max-w-lg">Standing orders are for admins.</div></AppShell>
-  const addable = customers.filter(c => !standingCustomerIds.includes(c.id)).sort((a, b) => a.name.localeCompare(b.name))
+  const addable = customers.filter(c => c.active !== false && !standingCustomerIds.includes(c.id)).sort((a, b) => a.name.localeCompare(b.name))
   const sel = customerById.get(selected)
 
   return (
@@ -259,13 +259,13 @@ export default function StandingOrdersPage() {
               {standingCustomerIds.map(id => (
                 <button key={id} onClick={() => setSelected(id)}
                   className={`text-left px-2 py-1.5 rounded text-sm ${selected === id ? 'bg-wheat-400/30 font-semibold' : 'hover:bg-cream-200'}`}>
-                  {customerById.get(id)?.name || items.find(i => i.customerId === id)?.customerName}
+                  {customerById.get(id)?.name || items.find(i => i.customerId === id)?.customerName}{customerById.get(id)?.active === false ? ' (inactive)' : ''}
                 </button>
               ))}
             </div>
             <select className="input w-full mb-2" value={addCustomerId} onChange={e => setAddCustomerId(e.target.value)}>
               <option value="">Add a customer…</option>
-              {addable.map(c => <option key={c.id} value={c.id}>{c.name}{c.active === false ? ' (inactive)' : ''}</option>)}
+              {addable.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
             <button className="btn-secondary w-full" onClick={startCustomer} disabled={!addCustomerId}>Add</button>
           </div>
