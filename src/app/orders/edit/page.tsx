@@ -1,262 +1,402 @@
 'use client'
-// The Approve step for an order that came from the email inbox. This is the ONLY place on the
-// PO Importer page that writes anything. It can do nothing unless the setting
-// poImportSettings/main.approvalEnabled is true (it is off until the owner turns it on in Firebase).
-// Safety order: re-check the order is ready, look for duplicates, show a summary, ask for
-// confirmation, claim the email so two people cannot approve it at once, create the order, then
-// mark the email "Order created". If invoice creation is also switched on (poImportSettings/main.invoicesEnabled),
-// the FreshBooks invoice is then created through the same route the New Order page uses, and the result is
-// shown and recorded; a failed invoice never undoes the order and can be retried.
-import { useEffect, useState } from 'react'
-import { collection, doc, getDoc, getDocs, query, runTransaction, updateDoc, where } from 'firebase/firestore'
-import { db } from '@/lib/firebase'
-import { ordersService } from '@/lib/db'
-import { Customer, Product } from '@/types'
-import { PreviewOrder } from '@/lib/poimport/types'
-import { blockingCount } from '@/lib/poimport/build'
-import { invoiceDueDate, isInvoiceDue, todayET } from '@/lib/invoicing'
-import { buildOrderDraft, buildInvoicePayload, findOrderDuplicates, confirmationText, signatureName, gmailFindUrl, messageIdFromRaw, ExistingOrder, InvoicePayload, OrderDraft, DraftSummary, DuplicateResult } from '@/lib/poimport/approve'
-import { CheckCircle, Lock } from 'lucide-react'
+import { useState, useEffect } from 'react'
+import AppShell from '@/components/layout/AppShell'
+import { ordersService, customersService } from '@/lib/db'
+import { useProducts } from '@/lib/useProducts'
+import { Order, Customer, OrderItem, DoughCategory } from '@/types'
+import { format, addDays } from 'date-fns'
+import { Search, ChevronDown, ChevronRight, Plus, Minus, Save, Loader2, X, AlertTriangle, CheckCircle, XCircle } from 'lucide-react'
+import toast from 'react-hot-toast'
+import { useAuth } from '@/lib/auth-context'
+import { invoiceBodyForOrder } from '@/lib/invoicing'
 
-type Phase = 'idle' | 'checking' | 'confirm' | 'creating' | 'done' | 'error'
-const money = (n: number) => `$${n.toFixed(2)}`
+const SLICING_OPTIONS = ['', 'Sliced', 'TH Sliced', '1" Sliced', 'No Slice']
 
-// Reply-all helper shown after an order is created. It sends nothing: the admin copies the text and
-// presses Reply all in Gmail themselves.
-function ReplyBox({ poNumber, deliveryDate, inboxId, userEmail }: { poNumber: string | null; deliveryDate: string; inboxId: string; userEmail: string }) {
-  const [text, setText] = useState(confirmationText(poNumber, deliveryDate, signatureName(userEmail)))
-  const [copied, setCopied] = useState('')
-  const [mailUrl, setMailUrl] = useState(gmailFindUrl(null, inboxId))
-  // Look up the original email's Message-ID so the link can find that exact email in Gmail.
+export default function EditOrdersPage() {
+  const { appUser } = useAuth()
+  const [date, setDate] = useState(format(addDays(new Date(), 1), 'yyyy-MM-dd'))
+  const [orders, setOrders] = useState<Order[]>([])
+  const [customers, setCustomers] = useState<Map<string, Customer>>(new Map())
+  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
+  const [editItems, setEditItems] = useState<Record<string, { qty: number; slicing: string }>>({})
+  const [editDate, setEditDate] = useState('')
+  const [editCustomerId, setEditCustomerId] = useState('')
+  const [editCustomerName, setEditCustomerName] = useState('')
+  const [customerSearchEdit, setCustomerSearchEdit] = useState('')
+  const [showCustomerDropdownEdit, setShowCustomerDropdownEdit] = useState(false)
+  const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set())
+  const [saving, setSaving] = useState(false)
+  const [customerSearch, setCustomerSearch] = useState('')
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false)
+
   useEffect(() => {
-    let live = true
-    getDoc(doc(db, 'poEmails', inboxId)).then(snap => {
-      if (live && snap.exists()) setMailUrl(gmailFindUrl(messageIdFromRaw((snap.data() as any).raw), inboxId))
-    }).catch(() => {})
-    return () => { live = false }
-  }, [inboxId])
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(text); setCopied('Copied. Paste it into your reply.') }
-    catch { setCopied('Could not copy automatically. Select the text and copy it.') }
+    const unsub = ordersService.subscribeByDate(date, setOrders)
+    return unsub
+  }, [date])
+
+  useEffect(() => {
+    customersService.getAll().then(list => {
+      setCustomers(new Map(list.map(c => [c.id, c])))
+    })
+  }, [])
+
+  const selectOrder = (order: Order) => {
+    setSelectedOrder(order)
+    setEditDate(order.deliveryDate)
+    setEditCustomerId(order.customerId)
+    setEditCustomerName(order.customerName)
+    setCustomerSearchEdit(order.customerName)
+    // Populate edit state from existing items
+    const itemMap: Record<string, { qty: number; slicing: string }> = {}
+    order.items.forEach(item => {
+      itemMap[item.productId] = { qty: item.quantity, slicing: item.slicing || '' }
+    })
+    setEditItems(itemMap)
+    // Expand categories that have items
+    const cats = new Set(order.items.map(i => {
+      const p = products.find(p => p.id === i.productId)
+      return p?.category || ''
+    }).filter(Boolean))
+    setExpandedCategories(cats)
   }
-  return (
-    <div className="mt-3 p-3 rounded border border-green-300 bg-white text-bark-900">
-      <div className="font-semibold">Confirm to the customer (optional)</div>
-      <div className="text-xs text-bark-800/70 mt-0.5">The OMS does not send anything. Copy this text, press <b>Find email in Gmail</b>, open the email that shows up, press <b>Reply all</b>, paste, and send.</div>
-      <textarea className="input mt-2 w-full text-sm font-sans" rows={6} value={text} onChange={e => { setText(e.target.value); setCopied('') }} />
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <button className="btn-secondary text-xs py-1" onClick={copy}>Copy text</button>
-        <a className="btn-ghost text-xs py-1" href={mailUrl} target="_blank" rel="noopener noreferrer">Find email in Gmail</a>
-        {copied && <span className="text-xs text-green-800">{copied}</span>}
-      </div>
-    </div>
-  )
-}
 
-export default function ApproveBox({ pv, customers, products, inboxId, enabled, invoices, userId, userEmail, onCreated }: {
-  pv: PreviewOrder; customers: Customer[]; products: Product[]; inboxId: string
-  enabled: boolean | null; invoices: boolean; userId: string; userEmail: string; onCreated: () => void
-}) {
-  const [phase, setPhase] = useState<Phase>('idle')
-  const [errors, setErrors] = useState<string[]>([])
-  const [draft, setDraft] = useState<OrderDraft | null>(null)
-  const [summary, setSummary] = useState<DraftSummary | null>(null)
-  const [dup, setDup] = useState<DuplicateResult | null>(null)
-  const [ack, setAck] = useState(false)
-  const [orderId, setOrderId] = useState('')
-  const [payload, setPayload] = useState<InvoicePayload | null>(null)
-  const [invBusy, setInvBusy] = useState(false)
-  const [invNumber, setInvNumber] = useState('')
-  const [invError, setInvError] = useState('')
-  const [invLater, setInvLater] = useState('')   // date the invoice will be created automatically
-
-  const nBlock = blockingCount(pv)
-
-  const sendInvoice = async (oid: string, body: InvoicePayload) => {
-    setInvBusy(true); setInvError('')
-    const ref = doc(db, 'poEmails', inboxId)
-    try {
-      // Never create a second invoice: if the order already carries one, show it instead.
-      const o = await getDoc(doc(db, 'orders', oid))
-      const existing = o.exists() ? (o.data() as any) : null
-      if (existing?.freshbooksInvoiceId) {
-        setInvNumber(existing.freshbooksInvoiceNumber || String(existing.freshbooksInvoiceId))
-        await updateDoc(ref, { invoiceId: String(existing.freshbooksInvoiceId), invoiceNumber: existing.freshbooksInvoiceNumber || null, invoiceError: null })
-        return
+    const handleChangeCustomer = (c: Customer) => {
+    setEditCustomerId(c.id)
+    setEditCustomerName(c.name)
+    setCustomerSearchEdit(c.name)
+    setShowCustomerDropdownEdit(false)
+    toast.success(`Order reassigned to ${c.name} — pricing updated to their rates`)
+  }
+  const setQty = (productId: string, qty: number) => {
+    setEditItems(prev => {
+      const slicing = prev[productId]?.slicing || ''
+      if (qty <= 0) {
+        const next = { ...prev }
+        delete next[productId]
+        return next
       }
+      return { ...prev, [productId]: { qty, slicing } }
+    })
+  }
+
+  const setSlicing = (productId: string, slicing: string) => {
+    setEditItems(prev => ({
+      ...prev,
+      [productId]: { qty: prev[productId]?.qty || 0, slicing }
+    }))
+  }
+
+  const toggleCategory = (cat: string) => {
+    setExpandedCategories(prev => {
+      const next = new Set(prev)
+      next.has(cat) ? next.delete(cat) : next.add(cat)
+      return next
+    })
+  }
+
+  const handleSave = async () => {
+    if (!selectedOrder) return
+    setSaving(true)
+    try {
+      const customer = customers.get(editCustomerId)
+      const updatedItems: OrderItem[] = Object.entries(editItems)
+        .filter(([_, v]) => v.qty > 0)
+        .map(([productId, { qty, slicing }]) => {
+          const product = products.find(p => p.id === productId)
+          const existing = selectedOrder.items.find(i => i.productId === productId)
+          // A product that is no longer in the product list (inactive, renamed or reset) keeps the name,
+          // category and price already on the order, so the order can still be saved.
+          const unitPrice = customer?.pricing?.[productId] || existing?.unitPrice || 0
+          return {
+            productId,
+            productName: product?.name || existing?.productName || productId,
+            category: (product?.category || existing?.category || '') as DoughCategory,
+            quantity: qty,
+            unitPrice,
+            slicing: slicing || '',
+          }
+        })
+
+      const totalAmount = updatedItems.reduce((s, i) => s + i.quantity * i.unitPrice, 0)
+
+        await ordersService.update(selectedOrder.id, {
+        customerId: editCustomerId,
+        customerName: editCustomerName,
+        deliveryDate: editDate,
+        items: updatedItems,
+        totalAmount,
+      })
+
+      toast.success(editDate !== selectedOrder.deliveryDate
+        ? `Order updated and moved to ${editDate}`
+        : 'Order updated successfully')
+      setSelectedOrder(null)
+      setEditItems({})
+    } catch (e: any) {
+      console.error('Order update failed', e)
+      toast.error('Failed to update order' + (e?.message ? ': ' + String(e.message).slice(0, 120) : ''))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleInvoiceNow = async () => {
+    if (!selectedOrder) return
+    if ((selectedOrder as any).freshbooksInvoiceId) return toast.error('This order already has an invoice')
+    if (!window.confirm('Create the FreshBooks invoice for the saved order now? Unsaved changes on this screen are not included.')) return
+    try {
+      const body = invoiceBodyForOrder(selectedOrder as any, customers.get(selectedOrder.customerId))
       const res = await fetch('/api/freshbooks/invoice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const d: any = await res.json().catch(() => ({}))
       if (res.ok && d.invoiceNumber) {
-        setInvNumber(d.invoiceNumber)
-        await updateDoc(ref, { invoiceId: String(d.invoiceId || ''), invoiceNumber: d.invoiceNumber, invoiceError: null })
-      } else {
-        throw new Error(d.error || `FreshBooks returned status ${res.status}`)
-      }
-    } catch (e: any) {
-      const msg = e?.message || String(e)
-      setInvError(msg)
-      try { await updateDoc(ref, { invoiceError: msg }) } catch {}
-    } finally {
-      setInvBusy(false)
-    }
+        toast.success(`Invoice ${d.invoiceNumber} created`)
+        setSelectedOrder({ ...(selectedOrder as any), freshbooksInvoiceId: d.invoiceId || d.invoiceNumber, freshbooksInvoiceNumber: d.invoiceNumber })
+      } else toast.error(`FreshBooks: ${d.error || 'status ' + res.status}`)
+    } catch { toast.error('Could not reach FreshBooks') }
   }
 
-  if (phase === 'done') {
-    return (
-      <div className="mt-5 p-4 rounded border border-green-400 bg-green-50 text-sm text-green-900">
-        <div className="font-semibold flex items-center gap-1"><CheckCircle className="w-4 h-4" /> Order created</div>
-        <div className="mt-1">Order {orderId} was created for {draft?.customerName} for delivery {draft?.deliveryDate}. Find it on the Orders pages like any other order.</div>
-        {!payload && invLater && <div className="mt-1">The FreshBooks invoice will be created automatically on <b>{invLater}</b> at 12:00 AM (the day before delivery).</div>}
-        {!payload && !invLater && <div className="mt-1">No invoice was created (invoice creation is switched off).</div>}
-        {payload && invBusy && <div className="mt-1">Creating the FreshBooks invoice…</div>}
-        {payload && !invBusy && invNumber && <div className="mt-1">FreshBooks invoice <b>{invNumber}</b> was created.</div>}
-        {payload && !invBusy && !invNumber && invError && (
-          <div className="mt-2 p-3 rounded border border-red-300 bg-red-50 text-red-800">
-            <div className="font-semibold">The order exists, but the FreshBooks invoice was not created.</div>
-            <div className="mt-1">{invError}</div>
-            <div className="mt-1 text-xs">If this was a timeout or a network error, check FreshBooks first. Retry never makes a second invoice if the order already has one recorded.</div>
-            <button className="btn-secondary mt-2" onClick={() => sendInvoice(orderId, payload)}>Retry invoice</button>
-          </div>
-        )}
-        {draft && <ReplyBox poNumber={draft.poNumber} deliveryDate={draft.deliveryDate} inboxId={inboxId} userEmail={userEmail} />}
-      </div>
-    )
-  }
-
-  if (enabled !== true) {
-    return (
-      <div className="mt-5 p-3 rounded border border-wheat-300 bg-wheat-100 text-sm text-bark-800/80 flex gap-2 items-start">
-        <Lock className="w-4 h-4 mt-0.5 shrink-0" />
-        <div><b>Order creation is switched off.</b> This is a preview only. Nothing here can create an order yet.</div>
-      </div>
-    )
-  }
-
-  const check = async () => {
-    setErrors([])
-    const customer = customers.find(c => c.id === pv.customer?.id)
-    const built = buildOrderDraft(pv, customer, products, { createdBy: userId, sourceEmailId: inboxId })
-    if (!built.ok) { setErrors(built.errors); setPhase('error'); return }
-    if (invoices && !customer?.freshbooksId) {
-      setErrors([`No FreshBooks ID is set for ${customer?.name}. Add it on the customer page first, so the order and its invoice can be created together.`]); setPhase('error'); return
-    }
-    setPhase('checking')
+  const handleCancel = async () => {
+    if (!selectedOrder) return
     try {
-      const rec = await getDoc(doc(db, 'poEmails', inboxId))
-      const st = rec.exists() ? (rec.data() as any).status : null
-      if (!rec.exists()) throw new Error('This email is no longer in the inbox list.')
-      if (st === 'order_created') throw new Error(`An order was already created from this email (${(rec.data() as any).orderId || 'id unknown'}).`)
-      if (st === 'ignored') throw new Error('This email was marked ignored, so it cannot be approved.')
-
-      const byDate = await ordersService.getByDate(built.draft.deliveryDate)
-      const poSnap = built.draft.poNumber
-        ? await getDocs(query(collection(db, 'orders'), where('poNumber', '==', built.draft.poNumber)))
-        : null
-      const all = new Map<string, ExistingOrder>()
-      byDate.forEach(o => all.set(o.id, o as any))
-      poSnap?.docs.forEach(d => all.set(d.id, { id: d.id, ...(d.data() as any) }))
-      const found = findOrderDuplicates(Array.from(all.values()), {
-        customerId: built.draft.customerId, deliveryDate: built.draft.deliveryDate, poNumber: built.draft.poNumber,
-      })
-      if (found.samePo) {
-        throw new Error(`PO ${built.draft.poNumber} already became an order for ${found.samePo.customerName || 'this customer'} (delivery ${found.samePo.deliveryDate}). Nothing was created.`)
-      }
-      setDraft(built.draft); setSummary(built.summary); setDup(found); setAck(false); setPhase('confirm')
-    } catch (e: any) {
-      setErrors([e?.message || String(e)]); setPhase('error')
+      await ordersService.cancel(selectedOrder.id)
+      toast.success('Order cancelled')
+      setSelectedOrder(null)
+      setEditItems({})
+      setShowCancelConfirm(false)
+    } catch {
+      toast.error('Failed to cancel order')
     }
   }
 
-  const create = async () => {
-    if (!draft) return
-    setPhase('creating')
-    const ref = doc(db, 'poEmails', inboxId)
-    let claimedFrom: string | null = null
-    let createdId = ''
-    try {
-      await runTransaction(db, async tx => {
-        const s = await tx.get(ref)
-        if (!s.exists()) throw new Error('This email is no longer in the inbox list.')
-        const d: any = s.data()
-        if (d.status === 'order_created') throw new Error('An order was already created from this email.')
-        if (d.status === 'creating' && Date.now() - Date.parse(d.claimedAt || '') < 5 * 60_000) {
-          throw new Error(`${d.claimedBy || 'Someone'} is creating this order right now. Wait a minute and refresh.`)
-        }
-        claimedFrom = d.status
-        tx.update(ref, { status: 'creating', claimedBy: userEmail, claimedAt: new Date().toISOString() })
-      })
-      createdId = await ordersService.create(draft as any)
-      await updateDoc(ref, { status: 'order_created', orderId: createdId, handledBy: userEmail, handledAt: new Date().toISOString() })
-      setOrderId(createdId)
-      const customer = customers.find(c => c.id === draft.customerId)
-      const body = invoices && customer && summary ? buildInvoicePayload(createdId, draft, customer, summary) : null
-      const dueNow = !!body && isInvoiceDue(draft.deliveryDate, todayET())
-      if (body && !dueNow) setInvLater(invoiceDueDate(draft.deliveryDate))
-      setPayload(dueNow ? body : null); setPhase('done'); onCreated()
-      if (body && dueNow) await sendInvoice(createdId, body)
-    } catch (e: any) {
-      if (createdId) {
-        setErrors([`The order WAS created (id ${createdId}), but the inbox record could not be updated: ${e?.message || e}. Do not approve this email again; tell Ren.`])
-      } else {
-        if (claimedFrom) { try { await updateDoc(ref, { status: claimedFrom, claimedBy: null, claimedAt: null }) } catch {} }
-        setErrors([e?.message || String(e)])
-      }
-      setPhase('error')
-    }
-  }
+  const filteredOrders = orders.filter(o =>
+    o.customerName.toLowerCase().includes(customerSearch.toLowerCase())
+  )
+
+  const activeOrders = filteredOrders.filter(o => o.status !== 'cancelled')
+  const cancelledOrders = filteredOrders.filter(o => o.status === 'cancelled')
+
+  const editItemCount = Object.values(editItems).filter(v => v.qty > 0).length
+  const editTotal = Object.entries(editItems)
+    .filter(([_, v]) => v.qty > 0)
+    .reduce((s, [pid, { qty }]) => {
+    const unitPrice = customers.get(editCustomerId)?.pricing?.[pid] ||
+        selectedOrder?.items.find(i => i.productId === pid)?.unitPrice || 0
+      return s + qty * unitPrice
+    }, 0)
+
+  const { products, categories, productsByCategory } = useProducts()
 
   return (
-    <div className="mt-5 p-4 rounded border border-bark-800/20 bg-white">
-      <div className="font-semibold text-bark-900 text-sm mb-2">Approve this order</div>
+    <AppShell>
+      <div className="flex h-[calc(100vh-4rem)] gap-0 -m-8 p-0">
 
-      {phase === 'error' && (
-        <div className="mb-3 p-3 rounded border border-red-300 bg-red-50 text-sm text-red-800">
-          <ul className="list-disc ml-5 space-y-0.5">{errors.map((m, i) => <li key={i}>{m}</li>)}</ul>
-        </div>
-      )}
-
-      {(phase === 'idle' || phase === 'error' || phase === 'checking') && (
-        <div className="flex items-center gap-3 flex-wrap">
-          <button className="btn-primary" disabled={nBlock > 0 || phase === 'checking'} onClick={check}>
-            {phase === 'checking' ? 'Checking…' : 'Approve and create order'}
-          </button>
-          <span className="text-xs text-bark-800/60">
-            {nBlock > 0 ? `Resolve the ${nBlock} blocking issue(s) above first.` : 'You will see a summary and be asked to confirm before anything is created.'}
-          </span>
-        </div>
-      )}
-
-      {(phase === 'confirm' || phase === 'creating') && draft && summary && dup && (
-        <div className="text-sm text-bark-900 space-y-3">
-          <div className="p-3 rounded bg-cream-100 border border-wheat-300">
-            <div><b>{draft.customerName}</b>, delivery <b>{draft.deliveryDate}</b>{draft.poNumber ? <>, PO <b>{draft.poNumber}</b></> : null}</div>
-            <div className="mt-1">{summary.itemCount} product line(s) · subtotal {money(summary.subtotal)}
-              {summary.fuel > 0 && <> · fuel surcharge {money(summary.fuel)}</>}
-              {summary.cc > 0 && <> · card surcharge {money(summary.cc)}</>}
-              {' '}· <b>total {money(summary.total)}</b></div>
-            <div className="mt-1 text-xs text-bark-800/60">Created as a confirmed order, the same as one typed on the New Order page.{' '}
-              {invoices ? <b>The FreshBooks invoice is created automatically at 12:00 AM the day before delivery (right away if that time has already passed).</b> : 'No FreshBooks invoice is created (invoice creation is switched off).'}</div>
-          </div>
-
-          {dup.sameDay.length > 0 && (
-            <div className="p-3 rounded border border-amber-300 bg-amber-50 text-amber-900">
-              <div className="font-semibold">{draft.customerName} already has {dup.sameDay.length} order(s) for {draft.deliveryDate}:</div>
-              <ul className="list-disc ml-5">{dup.sameDay.map(o => <li key={o.id}>Order {o.id}{o.poNumber ? ` (PO ${o.poNumber})` : ' (no PO number, probably typed in by hand)'}{typeof o.totalAmount === 'number' ? `, ${money(o.totalAmount)}` : ''}</li>)}</ul>
-              <label className="flex items-center gap-2 mt-2">
-                <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} />
-                I checked: this is a separate order, not one that was already entered.
-              </label>
+        {/* LEFT — Order List */}
+        <div className="w-72 bg-cream-50 border-r border-wheat-400/20 flex flex-col h-full flex-shrink-0">
+          <div className="p-4 border-b border-wheat-400/20">
+            <h2 className="font-display text-lg text-bark-900 mb-3">Edit Orders</h2>
+            <input
+              type="date"
+              value={date}
+              onChange={e => { setDate(e.target.value); setSelectedOrder(null) }}
+              className="input mb-2"
+            />
+            <div className="relative">
+              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-wheat-400" />
+              <input
+                type="text"
+                value={customerSearch}
+                onChange={e => setCustomerSearch(e.target.value)}
+                placeholder="Search customer..."
+                className="input pl-8 py-1.5 text-xs"
+              />
             </div>
-          )}
+          </div>
 
-          <div className="flex items-center gap-3">
-            <button className="btn-primary" disabled={phase === 'creating' || (dup.sameDay.length > 0 && !ack)} onClick={create}>
-              {phase === 'creating' ? 'Creating…' : 'Yes, create the order'}
-            </button>
-            <button className="btn-ghost" disabled={phase === 'creating'} onClick={() => setPhase('idle')}>Cancel</button>
+          <div className="flex-1 overflow-y-auto">
+            {activeOrders.length === 0 && (
+              <div className="p-4 text-center text-bark-800/40 text-sm">No orders for {date}</div>
+            )}
+
+            {activeOrders.map(order => {
+              const itemCount = order.items.reduce((s, i) => s + i.quantity, 0)
+              const isSelected = selectedOrder?.id === order.id
+              return (
+                <button key={order.id} onClick={() => selectOrder(order)}
+                  className={`w-full text-left px-4 py-3 border-b border-wheat-400/10 transition-colors ${
+                    isSelected ? 'bg-wheat-500/10 border-l-2 border-l-wheat-500' : 'hover:bg-cream-100'
+                  }`}>
+                  <div className="flex items-center gap-2">
+                    <CheckCircle className="w-3.5 h-3.5 text-sage-500 flex-shrink-0" />
+                    <span className="font-medium text-sm text-bark-900 truncate">{order.customerName}</span>
+                  </div>
+                  <div className="text-xs font-mono text-bark-800/50 mt-0.5 pl-5">
+                    {order.items.length} products · {itemCount} units · ${order.totalAmount.toFixed(2)}
+                  </div>
+                  {order.isRecurring && (
+                    <div className="text-xs text-wheat-600 font-mono pl-5">↺ recurring</div>
+                  )}
+                </button>
+              )
+            })}
+
+            {cancelledOrders.length > 0 && (
+              <>
+                <div className="px-4 py-2 text-xs font-mono text-bark-800/40 uppercase tracking-wider bg-cream-100 border-y border-wheat-400/20">
+                  Cancelled
+                </div>
+                {cancelledOrders.map(order => (
+                  <div key={order.id} className="flex items-center gap-2 px-4 py-3 border-b border-wheat-400/10 opacity-50">
+                    <XCircle className="w-3.5 h-3.5 text-ember-400 flex-shrink-0" />
+                    <span className="text-sm text-bark-900 line-through truncate">{order.customerName}</span>
+                  </div>
+                ))}
+              </>
+            )}
           </div>
         </div>
-      )}
-    </div>
+
+        {/* RIGHT — Edit Panel */}
+        {selectedOrder ? (
+          <div className="flex-1 flex flex-col overflow-hidden">
+            {/* Edit Header */}
+            <div className="px-6 py-4 border-b border-wheat-400/20 bg-cream-50 flex items-center justify-between flex-shrink-0">
+                                         <div className="relative">
+                <input type="text" value={customerSearchEdit}
+                  onChange={e => { setCustomerSearchEdit(e.target.value); setShowCustomerDropdownEdit(true) }}
+                  onFocus={() => setShowCustomerDropdownEdit(true)}
+                  className="font-display text-xl text-bark-900 bg-transparent border-b border-transparent hover:border-wheat-400/40 focus:border-wheat-500 focus:outline-none w-64" />
+                {showCustomerDropdownEdit && (
+                  <div className="absolute top-full left-0 mt-1 w-72 bg-white border border-wheat-400/30 rounded shadow-lg z-50 max-h-60 overflow-y-auto">
+                    {Array.from(customers.values())
+                      .filter(c => c.name.toLowerCase().includes(customerSearchEdit.toLowerCase()))
+                      .map(c => (
+                        <button key={c.id} onClick={() => handleChangeCustomer(c)}
+                          className="w-full text-left px-4 py-2 hover:bg-cream-100 text-sm text-bark-900 border-b border-wheat-400/10 last:border-0">
+                          {c.name}
+                        </button>
+                      ))}
+                  </div>
+                )}
+                <div className="text-xs font-mono text-bark-800/50 mt-0.5">
+                  {editItemCount} products · {Object.values(editItems).reduce((s, v) => s + v.qty, 0)} units
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="mr-3">
+                  <div className="text-xs text-bark-800/50 font-mono mb-0.5">Delivery Date</div>
+                  <input type="date" value={editDate} onChange={e => setEditDate(e.target.value)}
+                    className="input py-1.5 text-sm" />
+                </div>
+                <div className="text-right mr-3">
+                  <div className="text-xs text-bark-800/50 font-mono">Order Total</div>
+                  <div className="font-display text-xl text-bark-900">${editTotal.toFixed(2)}</div>
+                </div>
+                {(selectedOrder as any).freshbooksInvoiceId
+                  ? <span className="text-xs font-mono text-bark-800/60 mr-1">Invoice {(selectedOrder as any).freshbooksInvoiceNumber || ''}</span>
+                  : <button onClick={handleInvoiceNow} className="btn-secondary text-sm">Invoice now</button>}
+                <button onClick={() => setShowCancelConfirm(true)}
+                  className="btn-danger flex items-center gap-1.5 text-sm">
+                  <XCircle className="w-4 h-4" /> Cancel Order
+                </button>
+                <button onClick={handleSave} disabled={saving}
+                  className="btn-primary flex items-center gap-2">
+                  {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  Save Changes
+                </button>
+              </div>
+            </div>
+
+            {/* Product Editor */}
+            <div className="flex-1 overflow-y-auto p-6">
+              <div className="max-w-3xl space-y-2">
+                {categories.map(cat => {
+                  const catProducts = (productsByCategory[cat.id] || []).filter(p => p.active)
+                  if (!catProducts.length) return null
+                  const isExpanded = expandedCategories.has(cat.id)
+                  const catQty = catProducts.reduce((s, p) => s + (editItems[p.id]?.qty || 0), 0)
+
+                  return (
+                    <div key={cat.id} className="border border-wheat-400/20 rounded overflow-hidden">
+                      <button onClick={() => toggleCategory(cat.id)}
+                        className="w-full flex items-center gap-3 px-4 py-3 bg-cream-100 hover:bg-cream-200 transition-colors text-left">
+                        <span className="w-3 h-3 rounded-sm" style={{ backgroundColor: cat.color }} />
+                        <span className="flex-1 font-display text-sm text-bark-900">{cat.label}</span>
+                        {catQty > 0 && <span className="badge badge-wheat">{catQty}</span>}
+                        {isExpanded ? <ChevronDown className="w-4 h-4 text-bark-800/40" /> : <ChevronRight className="w-4 h-4 text-bark-800/40" />}
+                      </button>
+
+                      {isExpanded && (
+                        <div className="bg-white border-t border-wheat-400/20">
+                          {catProducts.map(product => {
+                            const qty = editItems[product.id]?.qty || 0
+                            const slicing = editItems[product.id]?.slicing || ''
+                            return (
+                              <div key={product.id}
+                                className={`flex items-center gap-3 px-4 py-2.5 border-b border-wheat-400/10 last:border-0 transition-colors ${qty > 0 ? 'bg-wheat-400/5' : 'hover:bg-cream-50'}`}>
+                                <span className="flex-1 text-sm text-bark-900">{product.name}</span>
+                                {product.canBeSliced && (
+                                  <select value={slicing} onChange={e => setSlicing(product.id, e.target.value)}
+                                    className="text-xs font-mono border border-wheat-400/30 rounded px-2 py-1 bg-white w-28 focus:outline-none focus:border-wheat-500">
+                                    {SLICING_OPTIONS.map(opt => (
+                                      <option key={opt} value={opt}>{opt || '— no slice —'}</option>
+                                    ))}
+                                  </select>
+                                )}
+                                <div className="flex items-center gap-1">
+                                  <button onClick={() => setQty(product.id, Math.max(0, qty - 1))}
+                                    className="w-7 h-7 flex items-center justify-center rounded bg-cream-200 hover:bg-cream-300 transition-colors">
+                                    <Minus className="w-3 h-3" />
+                                  </button>
+                                  <input type="number" value={qty || ''}
+                                    onChange={e => setQty(product.id, Math.max(0, parseInt(e.target.value) || 0))}
+                                    className="w-14 text-center text-sm font-mono border border-wheat-400/30 rounded py-1 bg-white focus:outline-none focus:border-wheat-500"
+                                    min="0" placeholder="0" />
+                                  <button onClick={() => setQty(product.id, qty + 1)}
+                                    className="w-7 h-7 flex items-center justify-center rounded bg-cream-200 hover:bg-cream-300 transition-colors">
+                                    <Plus className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex-1 flex items-center justify-center text-bark-800/40">
+            <div className="text-center">
+              <AlertTriangle className="w-10 h-10 mx-auto mb-3 opacity-30" />
+              <p className="font-display text-lg">Select an order to edit</p>
+              <p className="text-sm mt-1">Choose a date and click any order on the left</p>
+            </div>
+          </div>
+        )}
+
+        {/* Cancel Confirm Modal */}
+        {showCancelConfirm && (
+          <div className="fixed inset-0 bg-bark-900/50 flex items-center justify-center z-50">
+            <div className="bg-cream-50 rounded-xl p-6 max-w-sm w-full mx-4 shadow-2xl animate-fade-in">
+              <div className="flex items-center gap-3 mb-3">
+                <XCircle className="w-6 h-6 text-ember-500" />
+                <h3 className="font-display text-lg text-bark-900">Cancel Order?</h3>
+              </div>
+              <p className="text-sm text-bark-800/70 mb-5">
+                This will cancel {selectedOrder?.customerName}'s order for {date}.
+                It will be removed from the production sheet but the record is preserved.
+              </p>
+              <div className="flex gap-3">
+                <button onClick={() => setShowCancelConfirm(false)} className="btn-secondary flex-1">Keep Order</button>
+                <button onClick={handleCancel} className="btn-danger flex-1">Yes, Cancel</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </AppShell>
   )
 }
