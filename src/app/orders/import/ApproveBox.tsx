@@ -9,11 +9,12 @@
 // shown and recorded; a failed invoice never undoes the order and can be retried.
 import { useEffect, useState } from 'react'
 import { collection, doc, getDoc, getDocs, query, runTransaction, updateDoc, where } from 'firebase/firestore'
-import { auth, db } from '@/lib/firebase'
+import { db } from '@/lib/firebase'
 import { ordersService } from '@/lib/db'
 import { Customer, Product } from '@/types'
 import { PreviewOrder } from '@/lib/poimport/types'
 import { blockingCount } from '@/lib/poimport/build'
+import { invoiceDueDate, isInvoiceDue, todayET } from '@/lib/invoicing'
 import { buildOrderDraft, buildInvoicePayload, findOrderDuplicates, confirmationText, signatureName, gmailFindUrl, messageIdFromRaw, ExistingOrder, InvoicePayload, OrderDraft, DraftSummary, DuplicateResult } from '@/lib/poimport/approve'
 import { CheckCircle, Lock } from 'lucide-react'
 
@@ -67,6 +68,7 @@ export default function ApproveBox({ pv, customers, products, inboxId, enabled, 
   const [invBusy, setInvBusy] = useState(false)
   const [invNumber, setInvNumber] = useState('')
   const [invError, setInvError] = useState('')
+  const [invLater, setInvLater] = useState('')   // date the invoice will be created automatically
 
   const nBlock = blockingCount(pv)
 
@@ -82,8 +84,7 @@ export default function ApproveBox({ pv, customers, products, inboxId, enabled, 
         await updateDoc(ref, { invoiceId: String(existing.freshbooksInvoiceId), invoiceNumber: existing.freshbooksInvoiceNumber || null, invoiceError: null })
         return
       }
-      const idToken = await auth.currentUser?.getIdToken()
-      const res = await fetch('/api/freshbooks/invoice', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) }, body: JSON.stringify(body) })
+      const res = await fetch('/api/freshbooks/invoice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const d: any = await res.json().catch(() => ({}))
       if (res.ok && d.invoiceNumber) {
         setInvNumber(d.invoiceNumber)
@@ -105,7 +106,8 @@ export default function ApproveBox({ pv, customers, products, inboxId, enabled, 
       <div className="mt-5 p-4 rounded border border-green-400 bg-green-50 text-sm text-green-900">
         <div className="font-semibold flex items-center gap-1"><CheckCircle className="w-4 h-4" /> Order created</div>
         <div className="mt-1">Order {orderId} was created for {draft?.customerName} for delivery {draft?.deliveryDate}. Find it on the Orders pages like any other order.</div>
-        {!payload && <div className="mt-1">No invoice was created (invoice creation is switched off).</div>}
+        {!payload && invLater && <div className="mt-1">The FreshBooks invoice will be created automatically on <b>{invLater}</b> at 12:00 AM (the day before delivery).</div>}
+        {!payload && !invLater && <div className="mt-1">No invoice was created (invoice creation is switched off).</div>}
         {payload && invBusy && <div className="mt-1">Creating the FreshBooks invoice…</div>}
         {payload && !invBusy && invNumber && <div className="mt-1">FreshBooks invoice <b>{invNumber}</b> was created.</div>}
         {payload && !invBusy && !invNumber && invError && (
@@ -188,8 +190,10 @@ export default function ApproveBox({ pv, customers, products, inboxId, enabled, 
       setOrderId(createdId)
       const customer = customers.find(c => c.id === draft.customerId)
       const body = invoices && customer && summary ? buildInvoicePayload(createdId, draft, customer, summary) : null
-      setPayload(body); setPhase('done'); onCreated()
-      if (body) await sendInvoice(createdId, body)
+      const dueNow = !!body && isInvoiceDue(draft.deliveryDate, todayET())
+      if (body && !dueNow) setInvLater(invoiceDueDate(draft.deliveryDate))
+      setPayload(dueNow ? body : null); setPhase('done'); onCreated()
+      if (body && dueNow) await sendInvoice(createdId, body)
     } catch (e: any) {
       if (createdId) {
         setErrors([`The order WAS created (id ${createdId}), but the inbox record could not be updated: ${e?.message || e}. Do not approve this email again; tell Ren.`])
@@ -231,7 +235,7 @@ export default function ApproveBox({ pv, customers, products, inboxId, enabled, 
               {summary.cc > 0 && <> · card surcharge {money(summary.cc)}</>}
               {' '}· <b>total {money(summary.total)}</b></div>
             <div className="mt-1 text-xs text-bark-800/60">Created as a confirmed order, the same as one typed on the New Order page.{' '}
-              {invoices ? <b>A FreshBooks invoice will be created right after.</b> : 'No FreshBooks invoice is created (invoice creation is switched off).'}</div>
+              {invoices ? <b>The FreshBooks invoice is created automatically at 12:00 AM the day before delivery (right away if that time has already passed).</b> : 'No FreshBooks invoice is created (invoice creation is switched off).'}</div>
           </div>
 
           {dup.sameDay.length > 0 && (
