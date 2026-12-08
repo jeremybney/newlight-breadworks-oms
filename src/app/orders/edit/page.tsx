@@ -144,6 +144,7 @@ export default function EditOrdersPage() {
   const handleInvoiceNow = async () => {
     if (!selectedOrder) return
     if ((selectedOrder as any).freshbooksInvoiceId) return toast.error('This order already has an invoice')
+    if ((selectedOrder as any).invoicedManually && !window.confirm('This order is marked as invoiced manually. Creating an invoice now will make a second one. Continue?')) return
     if (!window.confirm('Create the FreshBooks invoice for the saved order now? Unsaved changes on this screen are not included.')) return
     try {
       const body = invoiceBodyForOrder(selectedOrder as any, customers.get(selectedOrder.customerId))
@@ -155,6 +156,27 @@ export default function EditOrdersPage() {
         setSelectedOrder({ ...(selectedOrder as any), freshbooksInvoiceId: d.invoiceId || d.invoiceNumber, freshbooksInvoiceNumber: d.invoiceNumber })
       } else toast.error(`FreshBooks: ${d.error || 'status ' + res.status}`)
     } catch { toast.error('Could not reach FreshBooks') }
+  }
+
+  // The invoice for this order was made by hand in FreshBooks: record that so the nightly job does not make a second one.
+  const handleInvoicedManually = async () => {
+    if (!selectedOrder) return
+    const num = window.prompt('FreshBooks invoice number (optional). Click OK to mark this order as already invoiced.')
+    if (num === null) return
+    try {
+      const data = { invoicedManually: true, manualInvoiceNumber: num.trim() || null }
+      await ordersService.update(selectedOrder.id, data as any)
+      setSelectedOrder({ ...(selectedOrder as any), ...data })
+      toast.success('Marked as invoiced manually')
+    } catch { toast.error('Could not save') }
+  }
+  const handleUndoManual = async () => {
+    if (!selectedOrder) return
+    try {
+      const data = { invoicedManually: false, manualInvoiceNumber: null }
+      await ordersService.update(selectedOrder.id, data as any)
+      setSelectedOrder({ ...(selectedOrder as any), ...data })
+    } catch { toast.error('Could not save') }
   }
 
   const handleCancel = async () => {
@@ -295,7 +317,12 @@ export default function EditOrdersPage() {
                 </div>
                 {(selectedOrder as any).freshbooksInvoiceId
                   ? <span className="text-xs font-mono text-bark-800/60 mr-1">Invoice {(selectedOrder as any).freshbooksInvoiceNumber || ''}</span>
-                  : <button onClick={handleInvoiceNow} className="btn-secondary text-sm">Invoice now</button>}
+                  : (selectedOrder as any).invoicedManually
+                    ? <span className="text-xs font-mono text-bark-800/60 mr-1">Invoiced manually {(selectedOrder as any).manualInvoiceNumber ? `(${(selectedOrder as any).manualInvoiceNumber})` : ''} <button onClick={handleUndoManual} className="underline ml-1">undo</button></span>
+                    : <>
+                        <button onClick={handleInvoiceNow} className="btn-secondary text-sm">Invoice now</button>
+                        <button onClick={handleInvoicedManually} className="btn-secondary text-sm">Invoiced manually</button>
+                      </>}
                 <button onClick={() => setShowCancelConfirm(true)}
                   className="btn-danger flex items-center gap-1.5 text-sm">
                   <XCircle className="w-4 h-4" /> Cancel Order
