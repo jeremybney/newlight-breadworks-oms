@@ -8,6 +8,7 @@ import { format, addDays } from 'date-fns'
 import { Search, ChevronDown, ChevronRight, Plus, Minus, Save, Loader2, X, AlertTriangle, CheckCircle, XCircle } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuth } from '@/lib/auth-context'
+import { auth } from '@/lib/firebase'
 import { invoiceBodyForOrder } from '@/lib/invoicing'
 
 const SLICING_OPTIONS = ['', 'Sliced', 'TH Sliced', '1" Sliced', 'No Slice']
@@ -146,7 +147,8 @@ export default function EditOrdersPage() {
     if (!window.confirm('Create the FreshBooks invoice for the saved order now? Unsaved changes on this screen are not included.')) return
     try {
       const body = invoiceBodyForOrder(selectedOrder as any, customers.get(selectedOrder.customerId))
-      const res = await fetch('/api/freshbooks/invoice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const idToken = await auth.currentUser?.getIdToken()
+      const res = await fetch('/api/freshbooks/invoice', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) }, body: JSON.stringify(body) })
       const d: any = await res.json().catch(() => ({}))
       if (res.ok && d.invoiceNumber) {
         toast.success(`Invoice ${d.invoiceNumber} created`)
