@@ -5,8 +5,11 @@
 // Orders entered after their due moment are invoiced right when they are entered (by the page); this job catches the rest
 // and retries failures every night until the delivery date. It never invoices an order twice (freshbooksInvoiceId).
 // Emailed-PO orders are invoiced only while poImportSettings/main.invoicesEnabled is true, as before.
+// DRY RUN: until poImportSettings/main.invoiceJobLive is set to true the job only emails what it WOULD create.
+// Orders marked invoicedManually (invoice made by hand in FreshBooks) are always skipped.
 // A run started by hand ("Run now") at any other time does the same work and always emails a short result.
 import { invoiceBodyForOrder, isInvoiceDue } from '../../src/lib/invoicing'
+import { automationIdToken } from '../../src/lib/invoiceAuth'
 
 const RECIPIENTS = ['ren@newlightbread.com', 'admin@newlightbread.com']
 const RUN_HOUR_ET = 0
@@ -24,16 +27,18 @@ const addDaysIso = (iso: string, n: number) => {
 }
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
-function getAdminDb() {
+function getAdmin() {
   const admin = require('firebase-admin')
   if (!admin.apps.length) admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY!)) })
-  return admin.firestore()
+  return admin
 }
 
 export interface InvoiceRun {
   ok: string[]
   failed: { who: string; error: string }[]
   skipped: string[]
+  dryRun: boolean
+  wouldCreate: string[]
 }
 
 /** Invoices every due order. `postInvoice` calls the FreshBooks route (injected so it can be tested). */
@@ -49,18 +54,20 @@ export async function runInvoiceOrders(
     db.collection('poImportSettings').doc('main').get(),
   ])
   const invoicesEnabled = setSnap.exists && setSnap.data()?.invoicesEnabled === true
+  const live = setSnap.exists && setSnap.data()?.invoiceJobLive === true
   const customers = new Map<string, any>(custSnap.docs.map((d: any) => [d.id, d.data()]))
-  const run: InvoiceRun = { ok: [], failed: [], skipped: [] }
+  const run: InvoiceRun = { ok: [], failed: [], skipped: [], dryRun: !live, wouldCreate: [] }
 
   const due = orderSnap.docs
     .map((d: any) => ({ id: d.id, ...d.data() }))
-    .filter((o: any) => o.status !== 'cancelled' && !o.freshbooksInvoiceId && (o.items || []).length && isInvoiceDue(o.deliveryDate, today))
+    .filter((o: any) => o.status === 'confirmed' && !o.freshbooksInvoiceId && !o.invoicedManually && (o.items || []).length && isInvoiceDue(o.deliveryDate, today))
     .sort((a: any, b: any) => a.deliveryDate.localeCompare(b.deliveryDate) || String(a.customerName).localeCompare(String(b.customerName)))
 
   for (const o of due) {
     const who = `${o.customerName} (${o.deliveryDate})`
     if (o.source === 'email' && !invoicesEnabled) { run.skipped.push(`${who}: emailed order, invoice creation is switched off`); continue }
     if (!(o.totalAmount > 0) && !(o.items || []).some((i: any) => i.unitPrice > 0)) { run.skipped.push(`${who}: no prices on the order`); continue }
+    if (!live) { run.wouldCreate.push(who); continue }
     const r = await postInvoice(invoiceBodyForOrder(o, customers.get(o.customerId)))
     if (r.ok) {
       run.ok.push(`${who} #${r.invoiceNumber || ''}`.trim())
@@ -76,6 +83,16 @@ export async function runInvoiceOrders(
 
 function mail(run: InvoiceRun, today: string, manual: boolean) {
   const li = (xs: string[]) => (xs.length ? `<ul>${xs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '')
+  if (run.dryRun) {
+    const html = [
+      `<p><b>DRY RUN for ${today}${manual ? ' (test run)' : ''} - nothing was created.</b></p>`,
+      `<p>These <b>${run.wouldCreate.length}</b> invoices would be created. Check them against FreshBooks. If one already has an invoice, open it on Edit Orders and click "Invoiced manually".</p>`,
+      li(run.wouldCreate),
+      run.skipped.length ? `<p><b>Skipped:</b></p>${li(run.skipped)}` : '',
+      `<p>To switch the job on, set invoiceJobLive to true in Firestore, poImportSettings, main.</p>`,
+    ].join('\n')
+    return { subject: `Invoices DRY RUN: ${run.wouldCreate.length} would be created`, html, text: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') }
+  }
   const html = [
     `<p>Invoices run for ${today}${manual ? ' (test run)' : ''}: <b>${run.ok.length}</b> created${run.failed.length ? `, <span style="color:#c0392b"><b>${run.failed.length} FAILED</b></span>` : ''}.</p>`,
     run.failed.length ? `<p><b>Failed (will retry tonight):</b></p>${li(run.failed.map(f => `${f.who}: ${f.error}`))}` : '',
@@ -91,16 +108,20 @@ export const handler = async () => {
   const manual = now.minute > 5
   if (!manual && now.hour !== RUN_HOUR_ET) { console.log(`Skipping - ET hour ${now.hour} is not ${RUN_HOUR_ET}.`); return { statusCode: 200, body: 'Not the run time' } }
   const base = (process.env.URL || process.env.SITE_URL || '').replace(/\/$/, '')
+  const admin = getAdmin()
+  let tokenPromise: Promise<string> | null = null // signs in once per run, and only when invoices are really being created
   const postInvoice = async (body: any) => {
     try {
-      const res = await fetch(`${base}/api/freshbooks/invoice`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      tokenPromise = tokenPromise || automationIdToken(admin, process.env.NEXT_PUBLIC_FIREBASE_API_KEY)
+      const idToken = await tokenPromise
+      const res = await fetch(`${base}/api/freshbooks/invoice`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` }, body: JSON.stringify(body) })
       const d: any = await res.json().catch(() => ({}))
       return res.ok && d.invoiceNumber ? { ok: true, invoiceNumber: String(d.invoiceNumber) } : { ok: false, error: d.error || `status ${res.status}` }
     } catch (e: any) { return { ok: false, error: e?.message || 'request failed' } }
   }
   try {
-    const run = await runInvoiceOrders(getAdminDb(), now.date, postInvoice)
-    if (manual || run.ok.length || run.failed.length) {
+    const run = await runInvoiceOrders(admin.firestore(), now.date, postInvoice)
+    if (manual || run.ok.length || run.failed.length || run.wouldCreate.length) {
       const m = mail(run, now.date, manual)
       const { Resend } = require('resend')
       const { error } = await new Resend(process.env.RESEND_API_KEY).emails.send({
@@ -109,7 +130,7 @@ export const handler = async () => {
       })
       if (error) throw new Error(`Resend error: ${error.message}`)
     }
-    console.log(`invoice-orders: ${run.ok.length} created, ${run.failed.length} failed, ${run.skipped.length} skipped`)
+    console.log(`invoice-orders${run.dryRun ? ' (dry run)' : ''}: ${run.wouldCreate.length} would be created, ${run.ok.length} created, ${run.failed.length} failed, ${run.skipped.length} skipped`)
     return { statusCode: 200, body: 'ok' }
   } catch (err: any) {
     console.error('invoice-orders failed:', err.message, err.stack)
