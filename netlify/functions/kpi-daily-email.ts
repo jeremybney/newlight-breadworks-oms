@@ -6,7 +6,7 @@
 //
 // READ-ONLY on Firestore: it reads saved KPI numbers and settings and never writes anything.
 // Numbers come from the same saved snapshots and the same weekRollup the KPI Dashboard uses.
-import { DaySnapshot, mergeDistro, mergePrices, schrippsWeeksFor, weekDatesMon, weekRollup, weeklyIngredientCost } from '../../src/lib/kpi'
+import { DaySnapshot, mergeDistro, mergePrices, schrippsWeeksFor, weekDatesMon, weekRollup, weeklyIngredientCostWithFallback } from '../../src/lib/kpi'
 import { LaborDay, MixLogDay, mergeStandards, weekStartMonday } from '../../src/lib/labor'
 import { WeekInput } from '../../src/lib/ingredients'
 import { buildKpiEmail, dayLabel, reportDateFor, DayState } from '../../src/lib/kpiEmail'
@@ -82,8 +82,8 @@ export async function loadAndBuild(db: any, date: string) {
     ? (today.kpi && today.kpi.extraRevenue !== undefined ? { kind: 'ok', snap: today.kpi } : { kind: 'not-saved' })
     : { kind: 'no-hours' }
 
-  const ingredients = snaps.length ? weeklyIngredientCost(weekStart, logs, byEnding, prices, snapDates) : null
-  if (ingredients?.missingWeeks.length) weekNote.push(`Ingredient counts for the week ending ${ingredients.missingWeeks.join(', ')} are not entered yet, so the ingredient cost is understated.`)
+  const ingredients = snaps.length ? weeklyIngredientCostWithFallback(weekStart, logs, byEnding, prices, snaps, snapDates, distro) : null
+  if (ingredients?.projectedDates.length) weekNote.push(`Ingredient counts for the week ending ${ingredients.missingWeeks.join(', ')} are not entered yet, so ${ingredients.projectedDates.length} day(s) of ingredients are projected at ${distro.ingredientsDayPct}% of revenue.`)
   const week = snaps.length ? weekRollup(weekStart, snaps, ingredients ? ingredients.total : 0, distro) : null
   if (week && !distro.chargebacks[weekStart]) weekNote.push('No ALLNP chargebacks entered for this week.')
 
