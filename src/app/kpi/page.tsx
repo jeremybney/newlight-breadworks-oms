@@ -11,8 +11,8 @@ import {
   DEFAULT_STANDARDS, LaborDay, LaborStandards, MixLogDay, Roster, ShapeMap, deliveryDatesFor, efficiencyStatus, weekStartMonday,
 } from '@/lib/labor'
 import {
-  DEFAULT_DISTRO, DEFAULT_PRICES, DaySnapshot, DistroSettings, IngredientCost, Status, WeekRollup, packEffOf,
-  computeDayKpi, dailyNumbers, schrippsWeeksFor, statusesFor, weekDatesMon, weekRollup, weeklyIngredientCost,
+  DEFAULT_DISTRO, DEFAULT_PRICES, DaySnapshot, DistroSettings, IngredientCostWithFallback, Status, WeekRollup, packEffOf,
+  computeDayKpi, dailyNumbers, schrippsWeeksFor, statusesFor, weekDatesMon, weekRollup, weeklyIngredientCostWithFallback,
 } from '@/lib/kpi'
 import type { Customer } from '@/types'
 import { addDays, format, parseISO } from 'date-fns'
@@ -34,7 +34,7 @@ interface WeekData {
   snapDates: string[]
   missingKpi: string[]          // days with Gusto hours but no saved summary yet
   logs: (MixLogDay | null)[]
-  ingredients: IngredientCost | null
+  ingredients: IngredientCostWithFallback | null
   rollup: WeekRollup | null
 }
 
@@ -195,7 +195,7 @@ export default function KpiDashboardPage() {
             if (d.kpi && d.kpi.extraRevenue !== undefined) { snaps.push(d.kpi); snapDates.push(dates[i]) } else missingKpi.push(dates[i])
           })
           const logs = logLists[wi]
-          const ingredients = snaps.length ? weeklyIngredientCost(ws, logs, byEnding, prices, snapDates) : null
+          const ingredients = snaps.length ? weeklyIngredientCostWithFallback(ws, logs, byEnding, prices, snaps, snapDates, distro) : null
           const rollup = snaps.length ? weekRollup(ws, snaps, ingredients ? ingredients.total : 0, distro) : null
           return { weekStart: ws, days, snaps, snapDates, missingKpi, logs, ingredients, rollup }
         })
@@ -333,10 +333,10 @@ export default function KpiDashboardPage() {
               </div>
             )}
 
-            {(current.ingredients?.missingWeeks.length || 0) > 0 && (
-              <div className="card p-3 mb-3 text-sm" style={{ color: COLORS.poor }}>
+            {(current.ingredients?.projectedDates.length || 0) > 0 && (
+              <div className="card p-3 mb-3 text-sm" style={{ color: COLORS.ok }}>
                 Ingredient counts are not typed in yet for the Schripps week ending {current.ingredients!.missingWeeks.map(shortDate).join(' and ')}.
-                Flour, eggs, milk, yeast, butter and oils are left out, so ingredients and net contribution look too good until you enter them on the Ingredients page.
+                {' '}{current.ingredients!.projectedDates.length} day{current.ingredients!.projectedDates.length > 1 ? 's are' : ' is'} costed at {distro.ingredientsDayPct}% of revenue ({money(current.ingredients!.projected)}) until you enter them on the Ingredients page.
               </div>
             )}
             {current.ingredients && current.ingredients.daysWithMixLog < current.snaps.length && (
@@ -597,7 +597,7 @@ function SettingsCard({
         <button className="btn-primary flex items-center gap-2 mt-4" onClick={saveDistro}><Save className="w-4 h-4" /> Save distribution settings</button>
 
         <div className="font-medium text-bark-900 mt-8 mb-1">Ingredient prices ($ per kg, marked up)</div>
-        <p className="text-xs text-bark-800/60 mb-3">The "Marked $/KG" column of your INGR_COST sheet. Assumes the amounts on the Ingredients page are in kg.</p>
+        <p className="text-xs text-bark-800/60 mb-3">The "Marked $/KG" column of your INGR_COST sheet. Typed counts (50 lb bags, 30 lb cases and so on) are converted to kg using the same sizes as your Schripps sheet.</p>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {INGREDIENT_ROWS.filter(r => r.kind === 'count' || r.kind === 'kilo').map(r => (
             <div key={r.key}>
