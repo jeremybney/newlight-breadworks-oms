@@ -304,7 +304,20 @@ export const DEFAULT_PRICES: Record<string, number> = {
   ap: 0.856, hg: 1.065, ww: 1.042, rye: 1.723, semolina: 1.607, sugar: 1.935, salt: 0.631,
   eggs: 3.244, milk: 2.256, malt: 5.893, redyeast: 12.435, goldyeast: 12.188, butter: 9.589,
   margarine: 3.074, canola: 2.295, honey: 6.45, carraway: 5.536, seedmix: 4.516,
-  freshyeast: 4.446, oliveoil: 11.964, oilblend: 2.771, kingmidas: 1.036, spelt: 3.152,
+  freshyeast: 4.446, oliveoil: 11.964, oilblend: 2.771, kingmidas: 1.036, spelt: 3.152, cornmeal: 1.008,
+}
+
+// The Ingredients page is typed in the Schripps sheet's own units (column C, "KG / cases"), but prices are $ per kg.
+// Pounds in ONE typed unit, from the Schripps sheet's IN LBS formulas. Rows not listed are typed in kg.
+export const LB_PER_UNIT: Record<string, number> = {
+  ap: 50, hg: 50, ww: 50, semolina: 50, kingmidas: 50, cornmeal: 50,   // 50 lb bags
+  eggs: 30, margarine: 30, canola: 35, redyeast: 20, milk: 8.6,        // cases / jugs
+}
+const KG_PER_LB = 0.454 // the constant the Schripps sheet itself uses
+/** Kilograms in one typed unit of an ingredient row (1 for rows typed in kg). */
+export function kgPerUnit(key: string): number {
+  const lb = LB_PER_UNIT[key]
+  return lb ? lb * KG_PER_LB : 1
 }
 
 export function mergePrices(saved: Record<string, number> | null | undefined): Record<string, number> {
@@ -366,7 +379,7 @@ export function weeklyIngredientCost(
         const w = weeks[we]
         if (!w) { missing.add(we); return }
         const v = w.counts?.[row.key]
-        if (typeof v === 'number') qty += v / 7
+        if (typeof v === 'number') qty += (v / 7) * kgPerUnit(row.key)   // typed units -> kg, to match the $/kg price
       })
       if (qty > 0) rows.push({ key: row.key, label: row.label, qty, price, cost: qty * price, source: 'count' })
     }
@@ -376,6 +389,39 @@ export function weeklyIngredientCost(
     rows,
     daysWithMixLog: kilo.daysWithLog,
     missingWeeks: Array.from(missing).sort(),
+  }
+}
+
+/**
+ * Weekly ingredient cost with a projection fallback. A production day whose Schripps week has no typed counts yet
+ * is costed at ingredientsDayPct of its revenue (the same projection the daily numbers use) instead of leaving the
+ * flours, eggs, milk, yeast and butter out. Days whose week HAS counts use the actual cost, as before.
+ */
+export interface IngredientCostWithFallback extends IngredientCost {
+  projected: number            // dollars of the total that are the percent-of-revenue projection
+  projectedDates: string[]     // production days costed by projection
+}
+export function weeklyIngredientCostWithFallback(
+  weekStart: string,
+  logs: (MixLogDay | null)[],
+  weeks: Record<string, WeekInput | null>,
+  prices: Record<string, number>,
+  snaps: DaySnapshot[],
+  snapDates: string[],
+  distro: DistroSettings,
+): IngredientCostWithFallback {
+  const pct = distro.ingredientsDayPct / 100
+  const projectedDates = snapDates.filter(d => !weeks[schrippsWeekEndingFor(d)])
+  const actualDates = snapDates.filter(d => !projectedDates.includes(d))
+  const actual = weeklyIngredientCost(weekStart, logs, weeks, prices, actualDates)
+  let projected = 0
+  snapDates.forEach((d, i) => { if (projectedDates.includes(d)) projected += snaps[i].revenue * pct })
+  return {
+    ...actual,
+    total: actual.total + projected,
+    projected,
+    projectedDates,
+    missingWeeks: Array.from(new Set(projectedDates.map(schrippsWeekEndingFor))).sort(),
   }
 }
 
