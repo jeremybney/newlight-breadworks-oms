@@ -1,5 +1,5 @@
 // Run with: npx tsx tests/stuck/run.ts
-import { buildStuckReport, buildStuckEmail, classifyOpen, FbInvoice } from '../../netlify/functions/stuck-invoices'
+import { buildStuckReport, buildStuckEmail, classifyOpen, clearStuckRecords, FbInvoice } from '../../netlify/functions/stuck-invoices'
 
 let pass = 0, fail = 0
 const ok = (name: string, cond: boolean) => { if (cond) pass++; else { fail++; console.log('FAIL:', name) } }
@@ -14,6 +14,11 @@ function fakeDb(data: Record<string, Record<string, any>>) {
     doc: (id: string) => ({ __col: name, __id: id }),
   })
   return {
+    data,
+    runTransaction: async (fn: any) => fn({
+      get: async (ref: any) => ({ data: () => (data[ref.__col] || {})[ref.__id] }),
+      delete: (ref: any) => { delete data[ref.__col][ref.__id] },
+    }),
     collection: col,
     getAll: async (...refs: any[]) => refs.map(r => {
       const d = (data[r.__col] || {})[r.__id]
@@ -75,10 +80,39 @@ const inv = (number: string, createDate: string, notes = '', deleted = false): F
   const m = buildStuckEmail(r, today, false)
   ok('email subject counts open orders', m.subject.includes('2 open'))
   ok('email says nothing was changed', m.html.includes('Nothing was changed'))
-  const none = buildStuckEmail({ open: [], harmless: 5, past: 1, gone: 0, pendingTotal: 6 }, today, true)
+  const none = buildStuckEmail({ open: [], clearable: [], harmless: 5, past: 1, gone: 0, pendingTotal: 6 }, today, true)
   ok('no open orders subject', none.subject.includes('none open'))
-  const esc = buildStuckEmail({ open: [{ orderId: 'x', who: '<b>Tom & Co</b> (2026-12-16)', deliveryDate: '2026-12-16', kind: 'nothing-found' }], harmless: 0, past: 0, gone: 0, pendingTotal: 1 }, today, false)
+  const esc = buildStuckEmail({ open: [{ orderId: 'x', who: '<b>Tom & Co</b> (2026-12-16)', deliveryDate: '2026-12-16', kind: 'nothing-found' }], harmless: 0, past: 0, gone: 0, pendingTotal: 1, clearable: [] }, today, false)
   ok('names are escaped', esc.html.includes('&lt;b&gt;Tom &amp; Co') && !esc.html.includes('<b>Tom'))
+
+  // cleanup
+  const d2 = fakeDb({
+    freshbooksInvoiceCreateJournal: { p1: { state: 'pending' }, p2: { state: 'pending' }, p3: { state: 'pending' }, p4: { state: 'pending' }, p5: { state: 'confirmed' } },
+    orders: {
+      p1: { status: 'confirmed', deliveryDate: '2026-12-30', customerId: 'c1', customerName: 'Future' },
+      p2: { status: 'confirmed', deliveryDate: '2026-12-16', customerId: 'c1', customerName: 'DueNow' },
+      p3: { status: 'confirmed', deliveryDate: '2026-12-31', customerId: 'c1', customerName: 'FoundInFb' },
+      p4: { status: 'confirmed', deliveryDate: '2026-12-29', customerId: 'c1', customerName: 'NotChecked' },
+    },
+    customers: { c1: { freshbooksId: '100' } },
+  })
+  const rc = await buildStuckReport(d2, today, async (_c, date) => (date === '2026-12-31' ? [inv('1', date, 'NLB-p3')] : date === '2026-12-29' ? null : []))
+  ok('only the future nothing-found order is clearable', rc.clearable.length === 1 && rc.clearable[0].orderId === 'p1')
+  ok('order due now is not clearable', !rc.clearable.some(x => x.orderId === 'p2'))
+  ok('order found in FreshBooks is not clearable', !rc.clearable.some(x => x.orderId === 'p3'))
+  ok('unchecked order is not clearable', !rc.clearable.some(x => x.orderId === 'p4'))
+  const n = await clearStuckRecords(d2, rc.clearable)
+  ok('cleared exactly one', n === 1)
+  const j = (d2 as any).data.freshbooksInvoiceCreateJournal
+  ok('only p1 deleted', !j.p1 && !!j.p2 && !!j.p3 && !!j.p4 && !!j.p5)
+  // race: record turned confirmed or order got an invoice before delete
+  const d3 = fakeDb({ freshbooksInvoiceCreateJournal: { q1: { state: 'confirmed' }, q2: { state: 'pending' } }, orders: { q1: { status: 'confirmed' }, q2: { status: 'confirmed', freshbooksInvoiceId: '5' } } })
+  const item = (id: string) => ({ orderId: id, who: id, deliveryDate: '2026-12-30', kind: 'nothing-found' as const })
+  ok('never deletes a confirmed record or an invoiced order', (await clearStuckRecords(d3, [item('q1'), item('q2')])) === 0 && !!(d3 as any).data.freshbooksInvoiceCreateJournal.q1 && !!(d3 as any).data.freshbooksInvoiceCreateJournal.q2)
+  const mOff = buildStuckEmail(rc, today, false)
+  ok('email says cleanup is OFF by default', mOff.html.includes('Cleanup is OFF'))
+  const mOn = buildStuckEmail(rc, today, false, { on: true, cleared: 1 })
+  ok('email reports cleared count', mOn.html.includes('1 of 1 stuck records were cleared'))
 
   console.log(`${pass} passed, ${fail} failed`)
   process.exit(fail ? 1 : 0)
