@@ -32,3 +32,6 @@
 
 [functions."kpi-daily-email"]
   schedule = "0 11,12 * * *"
+
+[functions."stuck-invoices"]
+  schedule = "50 5 * * *"
