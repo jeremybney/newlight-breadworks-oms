@@ -1,10 +1,14 @@
-// Scheduled function (READ-ONLY): finds "stuck" invoice records and emails what to do about each one.
+// Scheduled function: finds "stuck" invoice records, emails what to do about each one, and (only when switched on) clears the safe ones.
 // A stuck record is a freshbooksInvoiceCreateJournal entry with state "pending": an invoice attempt started but its
 // result was never saved, so the invoice route refuses to create that order's invoice again (FRESHBOOKS_CREATE_REQUIRES_RECONCILIATION).
 // For each stuck record on an order that is still open (no invoice number, not marked "Invoiced manually", delivery today or later)
 // it looks in FreshBooks, using the client, to see whether an invoice already exists. It never creates, changes or deletes anything.
 // Runs at 5:50 UTC (12:50 AM EST / 1:50 AM EDT). It emails only when something needs attention; a run started by hand ("Run now") always emails.
-import { todayET } from '../../src/lib/invoicing'
+// CLEANUP (off by default): when poImportSettings/main.clearStuckRecords is true, it deletes the stuck record (only that one document) for
+// orders where FreshBooks has nothing for the client around the delivery date AND the invoice is not due yet, so no invoice can exist.
+// Each delete re-checks inside a transaction that the record is still "pending" and the order still has no invoice number and is not manual.
+// With the setting off (or missing) it only lists what it would clear.
+import { todayET, isInvoiceDue } from '../../src/lib/invoicing'
 import { getValidAccessToken } from '../../src/lib/freshbooks-tokens'
 
 const RECIPIENTS = ['ren@newlightbread.com', 'admin@newlightbread.com']
@@ -18,6 +22,7 @@ export type StuckKind = 'made-by-system' | 'possible-match' | 'nothing-found' | 
 export interface StuckItem { orderId: string; who: string; deliveryDate: string; kind: StuckKind; invoiceNumber?: string; detail?: string }
 export interface StuckReport {
   open: StuckItem[]
+  clearable: StuckItem[]  // nothing found in FreshBooks and the invoice is not due yet
   harmless: number      // order already has an invoice number or is marked invoiced manually
   past: number          // delivery date already passed
   gone: number          // order missing or cancelled
@@ -47,7 +52,7 @@ export async function buildStuckReport(
   const budgetMs = opts.budgetMs ?? TIME_BUDGET_MS
   const clock = opts.now ?? Date.now
   const started = clock()
-  const report: StuckReport = { open: [], harmless: 0, past: 0, gone: 0, pendingTotal: 0 }
+  const report: StuckReport = { open: [], clearable: [], harmless: 0, past: 0, gone: 0, pendingTotal: 0 }
 
   const journals = await db.collection('freshbooksInvoiceCreateJournal').where('state', '==', 'pending').get()
   report.pendingTotal = journals.docs.length
@@ -89,18 +94,41 @@ export async function buildStuckReport(
     }))
   }
   report.open.sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate) || a.who.localeCompare(b.who))
+  report.clearable = report.open.filter(x => x.kind === 'nothing-found' && !isInvoiceDue(x.deliveryDate, today))
   return report
+}
+
+/** Deletes the stuck record for each item, one document at a time, only if it is still pending and the order is still open. Returns how many were cleared. */
+export async function clearStuckRecords(db: any, items: StuckItem[]): Promise<number> {
+  let cleared = 0
+  for (const it of items) {
+    const jRef = db.collection('freshbooksInvoiceCreateJournal').doc(it.orderId)
+    const oRef = db.collection('orders').doc(it.orderId)
+    const did = await db.runTransaction(async (tx: any) => {
+      const j = (await tx.get(jRef)).data()
+      const o = (await tx.get(oRef)).data()
+      if (!j || j.state !== 'pending') return false
+      if (!o || o.status === 'cancelled' || o.freshbooksInvoiceId || o.invoicedManually) return false
+      tx.delete(jRef)
+      return true
+    })
+    if (did) cleared++
+  }
+  return cleared
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
-export function buildStuckEmail(r: StuckReport, today: string, manual: boolean) {
+export function buildStuckEmail(r: StuckReport, today: string, manual: boolean, cleanup: { on: boolean; cleared: number } = { on: false, cleared: 0 }) {
   const group = (kind: StuckKind) => r.open.filter(x => x.kind === kind)
   const li = (xs: StuckItem[], withNumber: boolean) =>
     `<ul>${xs.map(x => `<li>${esc(x.who)}${withNumber && x.invoiceNumber ? ` - FreshBooks #${esc(x.invoiceNumber)}` : ''}${x.detail ? ` (${esc(x.detail)})` : ''}<br><small>order ID ${esc(x.orderId)}</small></li>`).join('')}</ul>`
   const sys = group('made-by-system'), poss = group('possible-match'), none = group('nothing-found'), unchecked = group('not-checked')
   const parts = [
     `<p>Stuck invoice records, ${today}${manual ? ' (test run)' : ''}: <b>${r.open.length}</b> open orders need attention. Nothing was changed.</p>`,
+    r.clearable.length ? (cleanup.on
+      ? `<p><b>Cleanup is ON: ${cleanup.cleared} of ${r.clearable.length} stuck records were cleared</b> (nothing in FreshBooks and not due yet). Those orders will invoice normally when they come due.</p>`
+      : `<p><b>Cleanup is OFF.</b> ${r.clearable.length} of these (nothing in FreshBooks and not due yet) would be cleared if poImportSettings/main.clearStuckRecords is set to true.</p>`) : '',
     `<p>These orders have a leftover "pending" invoice record, so the system refuses to invoice them (FRESHBOOKS_CREATE_REQUIRES_RECONCILIATION) until a person decides. They will fail every night until then.</p>`,
     sys.length ? `<p><b>1. The system DID create an invoice in FreshBooks, but the OMS never saved it:</b></p>${li(sys, true)}<p>Do not create another. On Edit Orders click "Invoiced manually" for each, or ask Claude to record the number.</p>` : '',
     poss.length ? `<p><b>2. FreshBooks has an invoice for this client dated the delivery day (probably made by hand):</b></p>${li(poss, true)}<p>Open it in FreshBooks to confirm it is the right order, then click "Invoiced manually" on Edit Orders.</p>` : '',
@@ -157,10 +185,15 @@ export const handler = async () => {
     const admin = getAdmin()
     const accessToken = await getValidAccessToken()
     const today = todayET()
-    const report = await buildStuckReport(admin.firestore(), today, (clientId, date) => listClientInvoices(accessToken, clientId, date))
+    const db = admin.firestore()
+    const report = await buildStuckReport(db, today, (clientId, date) => listClientInvoices(accessToken, clientId, date))
+    const settings = await db.collection('poImportSettings').doc('main').get()
+    const cleanupOn = settings.exists && settings.data()?.clearStuckRecords === true
+    const cleared = cleanupOn ? await clearStuckRecords(db, report.clearable) : 0
+    if (cleanupOn) console.log(`stuck-invoices: cleared ${cleared} of ${report.clearable.length}`)
     console.log(`stuck-invoices: ${report.pendingTotal} pending, ${report.open.length} open, ${report.harmless} harmless, ${report.past} past, ${report.gone} gone`)
     if (manual || report.open.length) {
-      const m = buildStuckEmail(report, today, manual)
+      const m = buildStuckEmail(report, today, manual, { on: cleanupOn, cleared })
       const { Resend } = require('resend')
       const { error } = await new Resend(process.env.RESEND_API_KEY).emails.send({
         from: process.env.KPI_FROM_EMAIL || process.env.SCHRIPPS_FROM_EMAIL || 'Newlight Breadworks <onboarding@resend.dev>',
