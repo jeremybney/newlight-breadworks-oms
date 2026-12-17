@@ -598,6 +598,9 @@ function PerformanceTab({
     })
   }, [day?.date, day?.uploadedAt, day?.actualWorkcellHours, day?.actualRackHours, day?.actualDeckHours, day?.revenueOverride, day?.farmersMarket])
 
+  const [splitIndex, setSplitIndex] = useState<number | null>(null)
+  const [splitValue, setSplitValue] = useState('')
+
   const hasHours = !!day?.uploadedAt
   const totalHours = hasHours ? (day?.totalHours ?? 0) : null
   const packHours = hasHours ? (day?.packHours ?? 0) : null
@@ -663,18 +666,52 @@ function PerformanceTab({
     toast.success(`Hours saved for ${format(parseISO(parsed.date), 'EEE MMM d')}`)
   }
 
-  // Change one person's department for THIS day only, then re-add the day's totals.
-  async function changeDayDept(name: string, dept: LaborDept) {
-    if (!day?.people) return
-    const people = day.people.map(p => (p.name === name ? { ...p, dept } : p))
+  // Save a new list of people for THIS day, and re-add the day's totals.
+  async function saveDayPeople(people: { name: string; hours: number; dept: LaborDept }[], message: string) {
+    if (!day) return
     const packHours = people.filter(p => p.dept === 'packaging').reduce((a, p) => a + p.hours, 0)
     const productionHours = people.filter(p => p.dept === 'production').reduce((a, p) => a + p.hours, 0)
     try {
       await laborDb.saveDay({ date: day.date, people, packHours, productionHours, totalHours: packHours + productionHours })
-      toast.success(`${name} counted as ${dept === 'ignore' ? 'left out' : dept} for this day`)
+      toast.success(message)
     } catch {
       toast.error('Could not save')
     }
+  }
+
+  // Change one row's department for THIS day only.
+  async function changeDayDept(index: number, dept: LaborDept) {
+    if (!day?.people) return
+    const name = day.people[index]?.name
+    await saveDayPeople(day.people.map((p, i) => (i === index ? { ...p, dept } : p)), `${name} counted as ${dept === 'ignore' ? 'left out' : dept} for this day`)
+  }
+
+  // Split one row in two for THIS day: `otherHours` go to the other department (packaging <-> production), the rest stay.
+  async function splitDayRow(index: number, otherHours: number) {
+    if (!day?.people) return
+    const row = day.people[index]
+    if (!row || (row.dept !== 'packaging' && row.dept !== 'production')) return
+    if (!(otherHours > 0) || otherHours >= row.hours) { toast.error(`Enter more than 0 and less than ${h2(row.hours)} hours`); return }
+    const other: LaborDept = row.dept === 'production' ? 'packaging' : 'production'
+    const moved = Math.round(otherHours * 100) / 100
+    const kept = Math.round((row.hours - moved) * 100) / 100
+    const people = [...day.people.slice(0, index), { ...row, hours: kept }, { name: row.name, hours: moved, dept: other }, ...day.people.slice(index + 1)]
+    setSplitIndex(null)
+    setSplitValue('')
+    await saveDayPeople(people, `${row.name}: ${h2(kept)} h ${row.dept}, ${h2(moved)} h ${other}`)
+  }
+
+  // Put a split person back into one row (the hours of both rows added together, counted in the first row's department).
+  async function joinDayRows(index: number) {
+    if (!day?.people) return
+    const row = day.people[index]
+    if (!row) return
+    const first = day.people.findIndex(p => p.name === row.name)
+    if (first < 0 || first === index) return
+    const people = day.people
+      .map((p, i) => (i === first ? { ...p, hours: Math.round((p.hours + row.hours) * 100) / 100 } : p))
+      .filter((_, i) => i !== index)
+    await saveDayPeople(people, `${row.name} joined back into one row`)
   }
 
   async function handleFile(file: File) {
@@ -951,24 +988,50 @@ function PerformanceTab({
         <details className="card p-4 mb-6">
           <summary className="cursor-pointer text-sm text-bark-800/70">Who is counted where ({day.people.length} people) · change for this day</summary>
           <p className="text-xs text-bark-800/60 mt-3">
-            Use the dropdowns if someone worked somewhere different today. A change here applies to this day only. To change a person's usual department, use the Standards &amp; Roster tab.
+            Use the dropdowns if someone worked somewhere different today. If they worked in both, click Split and enter how many hours went to the other department. A change here applies to this day only. To change a person's usual department, use the Standards &amp; Roster tab.
           </p>
           <table className="table-base mt-3">
-            <thead><tr><th>Name</th><th>Department (this day)</th><th style={{ textAlign: 'right' }}>Hours</th></tr></thead>
+            <thead><tr><th>Name</th><th>Department (this day)</th><th style={{ textAlign: 'right' }}>Hours</th><th /></tr></thead>
             <tbody>
-              {day.people.map(p => (
-                <tr key={p.name}>
-                  <td>{p.name}</td>
-                  <td>
-                    <select className="input w-40" value={p.dept} onChange={e => changeDayDept(p.name, e.target.value as LaborDept)}>
-                      <option value="packaging">Packaging</option>
-                      <option value="production">Production</option>
-                      <option value="ignore">Leave out</option>
-                    </select>
-                  </td>
-                  <td style={{ textAlign: 'right' }}>{h2(p.hours)}</td>
-                </tr>
-              ))}
+              {day.people.map((p, i) => {
+                const firstOfName = day.people!.findIndex(x => x.name === p.name)
+                const isSecondRow = firstOfName !== i
+                const hasTwoRows = day.people!.filter(x => x.name === p.name).length > 1
+                const otherLabel = p.dept === 'production' ? 'packaging' : 'production'
+                return (
+                  <tr key={`${p.name}-${i}`}>
+                    <td>{p.name}{hasTwoRows ? <span className="text-xs text-bark-800/50"> ({isSecondRow ? 'split, 2nd part' : 'split, 1st part'})</span> : null}</td>
+                    <td>
+                      <select className="input w-40" value={p.dept} onChange={e => changeDayDept(i, e.target.value as LaborDept)}>
+                        <option value="packaging">Packaging</option>
+                        <option value="production">Production</option>
+                        <option value="ignore">Leave out</option>
+                      </select>
+                    </td>
+                    <td style={{ textAlign: 'right' }}>{h2(p.hours)}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      {splitIndex === i ? (
+                        <span className="inline-flex items-center gap-2">
+                          <input type="number" min="0" step="0.25" className="input w-20" placeholder="hours" value={splitValue}
+                            onChange={e => setSplitValue(e.target.value)} autoFocus />
+                          <span className="text-xs text-bark-800/60">hours in {otherLabel}</span>
+                          <button type="button" className="btn-primary" onClick={() => splitDayRow(i, parseFloat(splitValue))}>Apply</button>
+                          <button type="button" className="btn-secondary" onClick={() => { setSplitIndex(null); setSplitValue('') }}>Cancel</button>
+                        </span>
+                      ) : (
+                        <>
+                          {(p.dept === 'packaging' || p.dept === 'production') && (
+                            <button type="button" className="text-xs text-wheat-600 hover:text-wheat-700" onClick={() => { setSplitIndex(i); setSplitValue('') }}>Split</button>
+                          )}
+                          {isSecondRow && (
+                            <button type="button" className="text-xs text-wheat-600 hover:text-wheat-700 ml-3" onClick={() => joinDayRows(i)}>Join back</button>
+                          )}
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </details>
