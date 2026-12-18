@@ -1,21 +1,14 @@
 'use client'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import AppShell from '@/components/layout/AppShell'
 import { ordersService, customersService } from '@/lib/db'
 import { Order, Customer, OrderItem } from '@/types'
 import { format, addDays } from 'date-fns'
-import { Printer } from 'lucide-react'
+import { Printer, ChevronDown, ChevronRight, Minus, Plus } from 'lucide-react'
+import { DEFAULT_UNITS_PER_BOX, FALLBACK_UNITS_PER_BOX, labelPlan, predictBoxes, productKey } from '@/lib/boxPrediction'
+import { boxSizesDb } from '@/lib/boxSizesDb'
 
 const MAX_ITEMS_PER_LABEL = 7
-
-function chunkItems(items: OrderItem[], size: number): OrderItem[][] {
-  if (items.length === 0) return [[]]
-  const chunks: OrderItem[][] = []
-  for (let i = 0; i < items.length; i += size) {
-    chunks.push(items.slice(i, i + size))
-  }
-  return chunks
-}
 
 export default function StickersPage() {
   const [date, setDate] = useState(format(addDays(new Date(), 1), 'yyyy-MM-dd'))
@@ -23,6 +16,12 @@ export default function StickersPage() {
   const [customers, setCustomers] = useState<Map<string, Customer>>(new Map())
   const [selectedOrderIds, setSelectedOrderIds] = useState<Set<string>>(new Set())
   const [printMode, setPrintMode] = useState<'stickers' | 'checklist' | null>(null)
+  // Boxes: predicted for each order; the +/- on the left changes the count for this page only (nothing is saved)
+  const [table, setTable] = useState<Record<string, number>>({ ...DEFAULT_UNITS_PER_BOX })
+  const [boxOverride, setBoxOverride] = useState<Map<string, number>>(new Map())
+  const [panelOpen, setPanelOpen] = useState(false)
+  const [draft, setDraft] = useState<Record<string, string>>({})
+  const [saveMsg, setSaveMsg] = useState('')
 
   useEffect(() => {
     if (printMode) {
@@ -43,6 +42,8 @@ export default function StickersPage() {
     return unsub
   }, [date])
 
+  useEffect(() => { boxSizesDb.get().then(setTable) }, [])
+
   useEffect(() => {
     customersService.getAll().then(list => {
       setCustomers(new Map(list.map(c => [c.id, c])))
@@ -50,6 +51,46 @@ export default function StickersPage() {
   }, [])
 
   const selectedOrders = orders.filter(o => selectedOrderIds.has(o.id))
+
+  const predicted = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const o of orders) m.set(o.id, predictBoxes(o.customerName, o.items, table).boxes)
+    return m
+  }, [orders, table])
+  const boxesFor = (o: Order) => boxOverride.get(o.id) ?? predicted.get(o.id) ?? 1
+  const changeBoxes = (o: Order, delta: number) => {
+    setBoxOverride(prev => {
+      const next = new Map(prev)
+      next.set(o.id, Math.max(1, Math.min(60, (prev.get(o.id) ?? predicted.get(o.id) ?? 1) + delta)))
+      return next
+    })
+  }
+  const plansFor = (o: Order) => labelPlan(o.items, boxesFor(o), MAX_ITEMS_PER_LABEL)
+  const totalLabels = selectedOrders.reduce((s, o) => s + plansFor(o).length, 0)
+
+  // Box sizes panel: every product in the table plus any product on this date's orders that has no number yet
+  const panelKeys = useMemo(() => {
+    const keys = new Set<string>(Object.keys(table))
+    for (const o of orders) for (const i of o.items) keys.add(productKey(i.productName))
+    return Array.from(keys).sort((a, b) => a.localeCompare(b))
+  }, [table, orders])
+  const draftValue = (k: string) => (k in draft ? draft[k] : table[k] ? String(table[k]) : '')
+  const saveTable = async () => {
+    const next: Record<string, number> = {}
+    for (const k of panelKeys) {
+      const v = parseFloat(draftValue(k))
+      if (v > 0) next[k] = v
+    }
+    try {
+      await boxSizesDb.save(next)
+      setTable({ ...next })
+      setDraft({})
+      setSaveMsg('Saved')
+    } catch {
+      setSaveMsg('Could not save. Ask Claude about the Firestore rule for labelConfig.')
+    }
+  }
+  const resetTable = () => { setDraft({}); setTable({ ...DEFAULT_UNITS_PER_BOX }); setSaveMsg('Showing the starting numbers. Click Save to keep them.') }
 
   const toggleOrder = (id: string) => {
     setSelectedOrderIds(prev => {
@@ -76,7 +117,7 @@ export default function StickersPage() {
             </button>
             <button onClick={() => setPrintMode('stickers')} className="btn-primary flex items-center gap-2">
               <Printer className="w-4 h-4" />
-              Print {selectedOrders.length} Sticker{selectedOrders.length !== 1 ? 's' : ''}
+              Print {totalLabels} Label{totalLabels !== 1 ? 's' : ''}
             </button>
           </div>
         </div>
@@ -108,6 +149,15 @@ export default function StickersPage() {
                         {customer?.route} · {customer?.distributor} · {order.items.reduce((s, i) => s + i.quantity, 0)} units
                       </div>
                     </div>
+                    <div className="flex items-center gap-1 shrink-0" onClick={e => e.preventDefault()}>
+                      <button type="button" onClick={e => { e.preventDefault(); e.stopPropagation(); changeBoxes(order, -1) }}
+                        className="p-0.5 rounded hover:bg-cream-100 text-bark-800/60" aria-label="Fewer boxes"><Minus className="w-3 h-3" /></button>
+                      <span className={`text-xs font-mono w-12 text-center ${boxOverride.has(order.id) ? 'text-wheat-700 font-bold' : 'text-bark-800/70'}`}>
+                        {boxesFor(order)} box{boxesFor(order) !== 1 ? 'es' : ''}
+                      </span>
+                      <button type="button" onClick={e => { e.preventDefault(); e.stopPropagation(); changeBoxes(order, 1) }}
+                        className="p-0.5 rounded hover:bg-cream-100 text-bark-800/60" aria-label="More boxes"><Plus className="w-3 h-3" /></button>
+                    </div>
                   </label>
                 )
               })}
@@ -122,16 +172,45 @@ export default function StickersPage() {
             <h3 className="font-display text-base text-bark-900 mb-3">Preview</h3>
             <div className="flex flex-wrap gap-4">
               {selectedOrders.flatMap(order => {
-                const chunks = chunkItems(order.items, MAX_ITEMS_PER_LABEL)
                 const totalUnits = order.items.reduce((s, i) => s + i.quantity, 0)
-                return chunks.map((chunk, idx) => (
-                  <StickerBox key={`${order.id}-${idx}`} order={order} items={chunk} totalUnits={totalUnits}
-                    partLabel={chunks.length > 1 ? `${idx + 1}/${chunks.length}` : undefined}
+                return plansFor(order).map(plan => (
+                  <StickerBox key={`${order.id}-${plan.boxNumber}`} order={order} items={plan.items} totalUnits={totalUnits}
+                    boxNumber={plan.boxNumber} total={plan.total}
                     customer={customers.get(order.customerId)} date={date} forPrint={false} />
                 ))
               })}
             </div>
           </div>
+        </div>
+
+        {/* ── Box sizes (how many units of each product fit in a box) ── */}
+        <div className="card p-4 mt-6">
+          <button type="button" onClick={() => setPanelOpen(o => !o)} className="flex items-center gap-2 font-display text-base text-bark-900">
+            {panelOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+            Box sizes
+          </button>
+          {panelOpen && (
+            <div className="mt-3">
+              <p className="text-xs text-bark-800/60 mb-3">
+                Units of each product that fit in one box. An order's box count adds up quantity ÷ units per box and rounds up.
+                A product with no number uses {FALLBACK_UNITS_PER_BOX}. FreshDirect uses cases (12, pretzels 24); Westhampton and Fini always print 1.
+              </p>
+              <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 max-h-[50vh] overflow-y-auto">
+                {panelKeys.map(k => (
+                  <div key={k} className="flex items-center justify-between gap-2">
+                    <span className="text-sm text-bark-900 truncate">{k}</span>
+                    <input type="number" min="0" step="0.5" value={draftValue(k)} placeholder={String(FALLBACK_UNITS_PER_BOX)}
+                      onChange={e => setDraft(d => ({ ...d, [k]: e.target.value }))} className="input w-24 text-right" />
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center gap-3 mt-4">
+                <button type="button" onClick={saveTable} className="btn-primary">Save box sizes</button>
+                <button type="button" onClick={resetTable} className="btn-secondary">Back to starting numbers</button>
+                {saveMsg && <span className="text-xs text-bark-800/70">{saveMsg}</span>}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -139,11 +218,10 @@ export default function StickersPage() {
       {printMode === 'stickers' && (
         <div className="hidden print:block">
           {selectedOrders.flatMap(order => {
-            const chunks = chunkItems(order.items, MAX_ITEMS_PER_LABEL)
             const totalUnits = order.items.reduce((s, i) => s + i.quantity, 0)
-            return chunks.map((chunk, idx) => (
-              <StickerBox key={`${order.id}-${idx}`} order={order} items={chunk} totalUnits={totalUnits}
-                partLabel={chunks.length > 1 ? `${idx + 1}/${chunks.length}` : undefined}
+            return plansFor(order).map(plan => (
+              <StickerBox key={`${order.id}-${plan.boxNumber}`} order={order} items={plan.items} totalUnits={totalUnits}
+                boxNumber={plan.boxNumber} total={plan.total}
                 customer={customers.get(order.customerId)} date={date} forPrint={true} />
             ))
           })}
@@ -161,8 +239,8 @@ export default function StickersPage() {
 }
 
 // ── Single Sticker (used for both preview and print) ──────────────────────────
-function StickerBox({ order, items, totalUnits, partLabel, customer, date, forPrint }: {
-  order: Order; items: OrderItem[]; totalUnits: number; partLabel?: string
+function StickerBox({ order, items, totalUnits, boxNumber, total, customer, date, forPrint }: {
+  order: Order; items: OrderItem[]; totalUnits: number; boxNumber: number; total: number
   customer?: Customer; date: string; forPrint: boolean
 }) {
   // Format date as M/D/YYYY
@@ -174,6 +252,7 @@ function StickerBox({ order, items, totalUnits, partLabel, customer, date, forPr
     : { width: '300px', minHeight: '200px', border: '2px dashed #d4a96a', borderRadius: '6px', fontFamily: 'Arial, Helvetica, sans-serif', overflow: 'hidden', backgroundColor: '#fff' }
   
   const itemCount = items.length
+  const boxOnly = items.length === 0 && order.items.length > 0   // an extra box of a multi-box order: no item list
   const itemFontSize = itemCount <= 3 ? 10 : itemCount <= 5 ? 8.5 : 7
   const itemPadding = itemCount <= 3 ? '2.5px 0' : itemCount <= 5 ? '1.5px 0' : '1px 0'
 
@@ -212,6 +291,12 @@ function StickerBox({ order, items, totalUnits, partLabel, customer, date, forPr
         {/* ── Divider ── */}
         <div style={{ borderTop: '1.5px solid #999', marginBottom: '3px' }} />
 
+        {boxOnly && (
+          <div style={{ textAlign: 'center', fontSize: '22px', fontWeight: '900', color: '#111', padding: '10px 0 4px' }}>
+            Box {boxNumber} of {total}
+          </div>
+        )}
+
         {/* ── Items: product name + qty + slicing on same line ── */}
         {items.map((item, i) => (
           <div key={i} style={{
@@ -228,12 +313,12 @@ function StickerBox({ order, items, totalUnits, partLabel, customer, date, forPr
         ))}
       </div>
 
-            {partLabel && (
+            {total > 1 && !boxOnly && (
         <div style={{
           textAlign: 'right', fontSize: '8px', fontWeight: '700', color: '#1a56b0',
           padding: '1px 8px', borderTop: '1px solid #ddd', marginTop: '1px',
         }}>
-                      Label {partLabel}
+                      Box {boxNumber} of {total}
         </div>
       )}
     </div>
