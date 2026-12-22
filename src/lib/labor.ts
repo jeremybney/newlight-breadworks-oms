@@ -4,7 +4,7 @@
 import { addDays, format, getDay, parseISO } from 'date-fns'
 import type { Customer, Order } from '@/types'
 import type { DaySnapshot } from './kpi'
-import { planOven, type Family, type OvenPlan, type PlanItem } from './oven'
+import { SLIDER_CAP, isSliderProduct, planOven, type Family, type OvenPlan, type PlanItem } from './oven'
 
 // ─── STANDARDS ────────────────────────────────────────────────────────────────
 export type ShapeClass = 'bun' | 'hoagie' | 'ciabatta' | 'baguette' | 'batard' | 'pullman' | 'sicilian' | 'other'
@@ -456,7 +456,8 @@ export function computeMixBake(
     if (!(x.units > 0)) return
     if (x.cls === 'batard') { deckUnits += x.units; return }
     const g = EXTRA_RACK_GROUP[x.cls]
-    if (g) rackItems.push({ name: x.project || 'Extra production', units: x.units, group: g.group, cap: g.cap, family: g.family })
+    if (g && x.cls === 'bun' && isSliderProduct(x.project || '')) rackItems.push({ name: x.project, units: x.units, group: 'bun_360', cap: SLIDER_CAP, family: 'brioche' })
+    else if (g) rackItems.push({ name: x.project || 'Extra production', units: x.units, group: g.group, cap: g.cap, family: g.family })
     else unclassified.add(x.project || 'Extra production')
   })
   const plan = planOven(rackItems, standards)
