@@ -11,7 +11,7 @@ import {
   DEFAULT_STANDARDS, LaborDay, LaborStandards, MixLogDay, Roster, ShapeMap, deliveryDatesFor, efficiencyStatus, weekStartMonday,
 } from '@/lib/labor'
 import {
-  DEFAULT_DISTRO, DEFAULT_PRICES, DaySnapshot, DistroSettings, IngredientCostWithFallback, Status, WeekRollup, packEffOf,
+  DEFAULT_DISTRO, DEFAULT_PRICES, DaySnapshot, DistroSettings, IngredientCostWithFallback, Status, WeekRollup, ovenEffOf, ovenUnitsPerHourOf, packEffOf, sliderPerHourOf,
   computeDayKpi, dailyNumbers, schrippsWeeksFor, statusesFor, weekDatesMon, weekRollup, weeklyIngredientCostWithFallback,
 } from '@/lib/kpi'
 import type { Customer } from '@/types'
@@ -320,6 +320,15 @@ export default function KpiDashboardPage() {
               <Kpi label="Pack efficiency" value={cur.packEff !== null ? `${cur.packEff.toFixed(0)}%` : '—'} status={efficiencyStatus(cur.packEff, standards)}
                 delta={delta(cur.packEff, prev?.packEff ?? null, n => `${n.toFixed(0)} pts`)}
                 sub={`expected pack hours ÷ actual pack hours · green at ${standards.effGreen}%`} />
+              <Kpi label="Rack oven efficiency" value={cur.ovenEff !== null ? `${cur.ovenEff.toFixed(0)}%` : '—'} status={efficiencyStatus(cur.ovenEff, standards)}
+                delta={delta(cur.ovenEff, prev?.ovenEff ?? null, n => `${n.toFixed(0)} pts`)}
+                sub="expected oven hours ÷ oven hours used (rack oven only)" />
+              <Kpi label="Units per oven hour" value={cur.ovenUnitsPerHour !== null ? cur.ovenUnitsPerHour.toFixed(0) : '—'} status="none"
+                delta={delta(cur.ovenUnitsPerHour, prev?.ovenUnitsPerHour ?? null, n => n.toFixed(0))}
+                sub="units in the oven log ÷ oven hours (rack-hours)" />
+              <Kpi label="JetBlue sliders per clock hour" value={cur.sliderPerHour !== null ? Math.round(cur.sliderPerHour).toLocaleString('en-US') : '—'} status="none"
+                delta={delta(cur.sliderPerHour, prev?.sliderPerHour ?? null, n => Math.round(n).toLocaleString('en-US'))}
+                sub="slider units ÷ clock time of the slider entries" />
             </div>
 
             {current.snaps.some(s => (s.zeroPriced || []).length > 0) && (
@@ -423,7 +432,7 @@ function DailyTable({ week, standards, distro }: { week: WeekData; standards: La
               <th>Day</th><th style={{ textAlign: 'right' }}>Revenue</th><th style={{ textAlign: 'right' }}>Hours</th>
               <th style={{ textAlign: 'right' }}>Distrib. $</th><th style={{ textAlign: 'right' }}>Labor $</th><th style={{ textAlign: 'right' }}>Labor %</th>
               <th style={{ textAlign: 'right' }}>Net</th><th style={{ textAlign: 'right' }}>CPLH</th>
-              <th style={{ textAlign: 'right' }}>Prod CPLH</th><th style={{ textAlign: 'right' }}>Efficiency</th><th style={{ textAlign: 'right' }}>Pack eff.</th>
+              <th style={{ textAlign: 'right' }}>Prod CPLH</th><th style={{ textAlign: 'right' }}>Efficiency</th><th style={{ textAlign: 'right' }}>Pack eff.</th><th style={{ textAlign: 'right' }}>Oven eff.</th><th style={{ textAlign: 'right' }}>Units / oven h</th><th style={{ textAlign: 'right' }}>Sliders / h</th>
             </tr>
           </thead>
           <tbody>
@@ -431,10 +440,10 @@ function DailyTable({ week, standards, distro }: { week: WeekData; standards: La
               const day = week.days[i]
               const snap = day?.kpi
               if (!day?.uploadedAt) {
-                return <tr key={date} style={{ opacity: 0.45 }}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={10}>no hours uploaded</td></tr>
+                return <tr key={date} style={{ opacity: 0.45 }}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={13}>no hours uploaded</td></tr>
               }
               if (!snap) {
-                return <tr key={date}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={10}>numbers not saved yet</td></tr>
+                return <tr key={date}><td>{format(parseISO(date), 'EEE MMM d')}</td><td colSpan={13}>numbers not saved yet</td></tr>
               }
               const n = dailyNumbers(snap, distro)
               const s = statusesFor({ cplh: n.cplh, prodCplh: n.prodCplh, laborPct: n.laborPct, netPct: n.netPct }, standards)
@@ -451,6 +460,9 @@ function DailyTable({ week, standards, distro }: { week: WeekData; standards: La
                   <td style={{ textAlign: 'right', color: COLORS[s.prodCplh], fontWeight: 600 }}>{n.prodCplh !== null ? `$${n.prodCplh.toFixed(0)}` : '—'}</td>
                   <td style={{ textAlign: 'right' }}>{snap.effPct !== null ? `${snap.effPct.toFixed(0)}%` : '—'}</td>
                   <td style={{ textAlign: 'right', color: COLORS[efficiencyStatus(packEffOf(snap), standards)], fontWeight: 600 }}>{packEffOf(snap) !== null ? `${packEffOf(snap)!.toFixed(0)}%` : '—'}</td>
+                  <td style={{ textAlign: 'right', color: COLORS[efficiencyStatus(ovenEffOf(snap), standards)], fontWeight: 600 }}>{ovenEffOf(snap) !== null ? `${ovenEffOf(snap)!.toFixed(0)}%` : '—'}</td>
+                  <td style={{ textAlign: 'right' }}>{ovenUnitsPerHourOf(snap) !== null ? ovenUnitsPerHourOf(snap)!.toFixed(0) : '—'}</td>
+                  <td style={{ textAlign: 'right' }}>{sliderPerHourOf(snap) !== null ? Math.round(sliderPerHourOf(snap)!).toLocaleString('en-US') : '—'}</td>
                 </tr>
               )
             })}

@@ -124,6 +124,15 @@ export interface DaySnapshot {
   sourActual: number | null
   extraRevenue: number            // challah, Sicilians and JetBlue sliders counted from David's page (already inside revenue)
   zeroPriced: string[]            // "Customer: product" for order lines with no price
+  // Rack oven (from the crew's oven log). Older saved days do not have these until the Labor page is opened for that date.
+  ovenHours?: number | null       // rack oven hours used for the baking actual (a typed value wins over the log)
+  ovenExpHours?: number           // rack oven hours the plan needs: racks x (bake time + turnaround)
+  ovenLoads?: number | null       // racks baked, counted from the log (an entry can hold several racks)
+  sliderUnits?: number | null     // JetBlue slider units in the log
+  sliderClockHours?: number | null // clock time of those slider entries, start to end
+  ovenUnits?: number | null       // units across those loads
+  ovenLogHours?: number | null    // oven minutes added up from the log entries, in hours
+  ovenPlanUnits?: number          // units the plan expects to bake on racks
   savedAt?: string
 }
 
@@ -242,6 +251,14 @@ export function computeDayKpi(x: DayInputs): DayKpi {
       sourActual,
       extraRevenue,
       zeroPriced: split.zeroPriced.slice(0, 12).map(z => `${z.customer}: ${z.product}`),
+      ovenHours: rack === null ? null : r2(rack),
+      ovenExpHours: r2(mixBake.rackHours),
+      ovenLoads: x.ovenDay && x.ovenDay.rackLoads.length > 0 ? x.ovenDay.rackCount : null,
+      sliderUnits: x.ovenDay && x.ovenDay.sliderUnits > 0 ? x.ovenDay.sliderUnits : null,
+      sliderClockHours: x.ovenDay && x.ovenDay.sliderClockMinutes > 0 ? r2(x.ovenDay.sliderClockMinutes / 60) : null,
+      ovenUnits: x.ovenDay && x.ovenDay.rackLoads.length > 0 ? x.ovenDay.rackLoads.reduce((t, l) => t + (l.units || 0), 0) : null,
+      ovenLogHours: rackLogged === null ? null : r2(rackLogged),
+      ovenPlanUnits: mixBake.rackUnits,
     }
   }
   return { pack, shape, rev, split, mixBake, extras, autoExtras, extraRevenue, invoices, farmersMarket: { on: fmOn, auto: typeof fmOverride !== 'boolean' }, snapshot }
@@ -484,12 +501,54 @@ export interface WeekRollup {
   prodCplh: number | null
   avgEff: number | null
   packEff: number | null          // pack efficiency: expected pack hours / actual pack hours over the counted days
+  ovenEff: number | null          // rack oven efficiency: expected oven hours / oven hours used, over days that have them
+  ovenUnitsPerHour: number | null // units baked per oven hour (days with a logged count)
+  sliderPerHour: number | null    // JetBlue sliders per clock hour (days with slider entries)
   mixKg: number
 }
 
 /** Pack efficiency of one day: expected pack hours / actual pack hours (Gusto pack hours). null without pack hours. */
 export function packEffOf(s: DaySnapshot): number | null {
   return s.packHours > 0 ? (s.expPack / s.packHours) * 100 : null
+}
+
+/** Rack oven efficiency of one day: expected oven hours / oven hours used. null without oven hours. */
+export function ovenEffOf(s: DaySnapshot): number | null {
+  const h = s.ovenHours ?? 0
+  return h > 0 && (s.ovenExpHours ?? 0) > 0 ? ((s.ovenExpHours as number) / h) * 100 : null
+}
+
+/** Units baked per oven hour on one day, from the oven log (units in the log / logged oven hours). */
+export function ovenUnitsPerHourOf(s: DaySnapshot): number | null {
+  const h = s.ovenLogHours ?? 0
+  return h > 0 && (s.ovenUnits ?? 0) > 0 ? (s.ovenUnits as number) / h : null
+}
+
+/** JetBlue sliders baked per clock hour on one day (start to end of the slider entries). */
+export function sliderPerHourOf(s: DaySnapshot): number | null {
+  const h = s.sliderClockHours ?? 0
+  return h > 0 && (s.sliderUnits ?? 0) > 0 ? (s.sliderUnits as number) / h : null
+}
+
+/** Sliders per clock hour over several days (days with slider entries only). */
+export function sliderPerHourOver(snaps: DaySnapshot[]): number | null {
+  const withSliders = snaps.filter(s => (s.sliderClockHours ?? 0) > 0 && (s.sliderUnits ?? 0) > 0)
+  const hours = withSliders.reduce((t, s) => t + (s.sliderClockHours as number), 0)
+  return hours > 0 ? withSliders.reduce((t, s) => t + (s.sliderUnits as number), 0) / hours : null
+}
+
+/** Rack oven efficiency over several days: total expected / total oven hours (days with oven hours only). */
+export function ovenEffOver(snaps: DaySnapshot[]): number | null {
+  const withHours = snaps.filter(s => (s.ovenHours ?? 0) > 0 && (s.ovenExpHours ?? 0) > 0)
+  const actual = withHours.reduce((t, s) => t + (s.ovenHours as number), 0)
+  return actual > 0 ? (withHours.reduce((t, s) => t + (s.ovenExpHours as number), 0) / actual) * 100 : null
+}
+
+/** Units per oven hour over several days (days with a logged count only). */
+export function ovenUnitsPerHourOver(snaps: DaySnapshot[]): number | null {
+  const logged = snaps.filter(s => (s.ovenLogHours ?? 0) > 0 && (s.ovenUnits ?? 0) > 0)
+  const hours = logged.reduce((t, s) => t + (s.ovenLogHours as number), 0)
+  return hours > 0 ? logged.reduce((t, s) => t + (s.ovenUnits as number), 0) / hours : null
 }
 
 /** Pack efficiency over several days: total expected / total actual (days with pack hours only). */
@@ -538,6 +597,9 @@ export function weekRollup(
     prodCplh: prodDenom > 0 ? net / prodDenom : null,
     avgEff: effs.length ? effs.reduce((t, s) => t + (s.effPct as number), 0) / effs.length : null,
     packEff: packEffOver(snaps),
+    ovenEff: ovenEffOver(snaps),
+    ovenUnitsPerHour: ovenUnitsPerHourOver(snaps),
+    sliderPerHour: sliderPerHourOver(snaps),
     mixKg: sum(s => s.mixKg),
   }
 }

@@ -58,9 +58,19 @@ const COOL_CATEGORIES = ['BRIOCHE', 'MILK_BREAD', 'MULTIGRAIN', 'CHALLAH']   // 
 
 export interface RackClass { group: string; cap: number; family: Family }
 
+/** JetBlue sliders: 640 fit on a rack. They are logged under the "JetBlue Slider" product and often baked in long multi-rack runs. */
+export const SLIDER_CAP = 640
+export const isSliderProduct = (name: string): boolean => /jet\s*-?\s*blue/i.test(name || '')
+
+/** Rack capacity used to count the racks inside a logged entry when a piece is not the product that was selected. */
+const GROUP_CAP: Record<string, number> = {
+  pullman_l_360: 24, pullman_s_360: 48, pullman_l_440: 24, bun_360: 216, bun_440: 108, baguette_440: 180, focaccia_440: 18, sicilian_440: 18,
+}
+
 /** Which group a rack product bakes in, and how many fit on a rack. null = not defined (left out and listed). */
 export function classifyRack(name: string, category?: string): RackClass | null {
   const n = (name || '').toLowerCase()
+  if (isSliderProduct(n)) return { group: 'bun_360', cap: SLIDER_CAP, family: 'brioche' }
   if (/sicilian|scilian/.test(n)) return { group: 'sicilian_440', cap: 18, family: '' }
   if (/focaccia|fougasse/.test(n)) return { group: 'focaccia_440', cap: 18, family: '' }
   if (/croissant|pretzel/.test(n) || (/challah/.test(n) && !/parker|roll|bun/.test(n))) return null
@@ -170,6 +180,10 @@ export interface OvenLoad {
   pieces: LoadPiece[]          // rack loads: units by group (a combined load can have several)
   raw: string                  // the units cell as typed
   review: string | null        // why a person should look at this load
+  racks: number                // racks in this entry: units / rack size, rounded, at least 1 (one entry can hold several)
+  ovenMinutes: number          // rack-minutes: racks x minutes in the oven (see staggered). Same measure as the plan.
+  staggered: boolean           // several racks logged as one long run (racks went in one after another): counted at the bake guide time per rack
+  slider: boolean              // JetBlue slider entry, or a long bun run
 }
 
 function parseCsvRows(text: string): string[][] {
@@ -253,6 +267,26 @@ export function parseUnitsCell(raw: string, selected: Sel | null): { pieces: Loa
   return { pieces, review: null }
 }
 
+/**
+ * How many racks one logged entry holds and how many rack-minutes it used.
+ * - One rack: the logged minutes.
+ * - Several racks that went in together (the entry's time is about one bake): minutes x racks, like "48 milk" in 55 minutes = 110.
+ * - Several racks logged as one long run (the time is far longer than one bake, e.g. 3,195 sliders over 130 minutes):
+ *   the time covers the whole run, so each rack counts at the bake guide time for its group.
+ */
+export function rackCount(product: string, cls: RackClass | null, pieces: LoadPiece[], minutes: number): { racks: number; ovenMinutes: number; staggered: boolean } {
+  const slider = isSliderProduct(product)
+  const fraction = pieces.reduce((t, p) => {
+    const cap = slider ? SLIDER_CAP : cls && p.group === cls.group ? cls.cap : GROUP_CAP[p.group] || 216
+    return t + p.units / cap
+  }, 0)
+  const racks = Math.max(1, Math.round(fraction))
+  if (racks === 1) return { racks, ovenMinutes: minutes, staggered: false }
+  const guide = groupById(cls ? cls.group : pieces[0]?.group || '')?.minutes || 0
+  const staggered = guide > 0 && (minutes === 0 || minutes > 1.5 * guide)
+  return { racks, ovenMinutes: staggered ? racks * guide : minutes * racks, staggered }
+}
+
 type Cols = { kind: 'rack' | 'deck'; date: number; start: number; end: number; units: number; product: number; bake: number }
 
 function findCols(header: string[]): Cols | null {
@@ -293,20 +327,24 @@ export function parseOvenCsv(text: string): { kind: 'rack' | 'deck'; loads: Oven
       else timeProblem = 'Start or end time could not be read'
     }
     const raw = get(cols.units)
-    const base: Omit<OvenLoad, 'group' | 'units' | 'pieces' | 'review'> = {
+    const base: Omit<OvenLoad, 'group' | 'units' | 'pieces' | 'review' | 'racks' | 'ovenMinutes' | 'staggered' | 'slider'> = {
       kind: cols.kind, date, start: s === null ? '' : hhmm(s), end: e === null ? '' : hhmm(e), minutes, product, raw,
     }
     if (cols.kind === 'deck') {
       const u = Number(raw)
-      loads.push({ ...base, group: null, units: Number.isFinite(u) ? u : 0, pieces: [], review: timeProblem || (Number.isFinite(u) && raw !== '' ? null : `Units "${raw}" not a number`) })
+      loads.push({ ...base, group: null, units: Number.isFinite(u) ? u : 0, pieces: [], review: timeProblem || (Number.isFinite(u) && raw !== '' ? null : `Units "${raw}" not a number`), racks: 1, ovenMinutes: minutes, staggered: false, slider: false })
       return
     }
     const cls = classifyRack(product, undefined)
     const sel = cls ? { group: cls.group, family: cls.family } : null
     const parsed = parseUnitsCell(raw, sel)
+    const rk = rackCount(product, cls, parsed.pieces, minutes)
+    const review = timeProblem || parsed.review || (sel ? null : `Product "${product}" not recognized`)
+      || (rk.racks > 4 && !rk.staggered ? `${rk.racks} racks of units in one short entry: check the units` : null)
     loads.push({
       ...base, group: sel ? sel.group : null, units: parsed.pieces.reduce((t, p) => t + p.units, 0), pieces: parsed.pieces,
-      review: timeProblem || parsed.review || (sel ? null : `Product "${product}" not recognized`),
+      review, racks: rk.racks, ovenMinutes: rk.ovenMinutes, staggered: rk.staggered,
+      slider: isSliderProduct(product) || (rk.staggered && !!sel && sel.group === 'bun_360'),
     })
   })
   return { kind: cols.kind, loads }
@@ -316,8 +354,11 @@ export function parseOvenCsv(text: string): { kind: 'rack' | 'deck'; loads: Oven
 export interface OvenDay {
   rackLoads: OvenLoad[]
   deckLoads: OvenLoad[]
-  rackMinutes: number            // all rack loads (the plan also counts David's Sicilians)
+  rackMinutes: number            // rack-minutes of all rack entries (the plan also counts David's Sicilians)
+  rackCount: number              // racks in all rack entries
   deckMinutes: number
+  sliderUnits: number            // JetBlue slider entries (and long bun runs): units
+  sliderClockMinutes: number     // their clock time start to end, for sliders per hour
   byGroup: Record<string, { loads: number; minutes: number; units: number }>
   review: OvenLoad[]
 }
@@ -334,13 +375,16 @@ export function summarizeOvenDay(loads: OvenLoad[]): OvenDay {
       : [{ key: l.group ? keyOf(l.group, '') : 'unknown', share: 1, units: l.units }]
     parts.forEach(p => {
       const e = (byGroup[p.key] = byGroup[p.key] || { loads: 0, minutes: 0, units: 0 })
-      e.loads += p.share; e.minutes += l.minutes * p.share; e.units += p.units
+      e.loads += p.share; e.minutes += l.ovenMinutes * p.share; e.units += p.units
     })
   })
   return {
     rackLoads, deckLoads,
-    rackMinutes: rackLoads.reduce((t, l) => t + l.minutes, 0),
+    rackMinutes: rackLoads.reduce((t, l) => t + l.ovenMinutes, 0),
+    rackCount: rackLoads.reduce((t, l) => t + l.racks, 0),
     deckMinutes: deckLoads.reduce((t, l) => t + l.minutes, 0),
+    sliderUnits: rackLoads.filter(l => l.slider && l.minutes > 0).reduce((t, l) => t + l.units, 0),
+    sliderClockMinutes: rackLoads.filter(l => l.slider && l.minutes > 0).reduce((t, l) => t + l.minutes, 0),
     byGroup,
     review: loads.filter(l => l.review),
   }

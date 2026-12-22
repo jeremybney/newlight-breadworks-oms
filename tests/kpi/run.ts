@@ -1,12 +1,13 @@
 // Run with: npx tsx tests/kpi/run.ts
 import type { Customer, Order } from '../../src/types'
 import {
-  DEFAULT_DISTRO, DEFAULT_PRICES, DaySnapshot, computeDayKpi, dailyNumbers, packEffOf, packEffOver, distroOf, higherIsBetter, lowerIsBetter,
+  DEFAULT_DISTRO, DEFAULT_PRICES, DaySnapshot, computeDayKpi, dailyNumbers, ovenEffOf, ovenEffOver, ovenUnitsPerHourOf, ovenUnitsPerHourOver, packEffOf, sliderPerHourOf, sliderPerHourOver, packEffOver, distroOf, higherIsBetter, lowerIsBetter,
   mergeDistro, revenueSplit, schrippsWeekEndingFor, schrippsWeeksFor, weekRollup, weeklyDistribution, weeklyIngredientCost,
 } from '../../src/lib/kpi'
 import {
   DEFAULT_STANDARDS, LaborDay, MixLogDay, autoExtrasFromMixLog, computeMixBake, computeShape, laborDollars, sourActualOf,
 } from '../../src/lib/labor'
+import { OvenLoad, summarizeOvenDay } from '../../src/lib/oven'
 
 let pass = 0, fail = 0
 function ok(c: boolean, msg: string) { if (c) pass++; else { fail++; console.log('  FAIL', msg) } }
@@ -207,6 +208,52 @@ const mbWithout = computeMixBake([order('c1', [['lb', 10, 5]], { customerName: '
 ok(mbWith.rackUnits === mbWithout.rackUnits && near(mbWith.mixKg, mbWithout.mixKg, 1e-9), 'Sicilian order lines add no bake or mix time either')
 const mbDavid = computeMixBake(sicOrders, sicProds, S, autoExtrasFromMixLog({ date: 'd', people: [], doughs: {}, shaped: { sicilian: 90 } }, []))
 ok(mbDavid.rackUnits === mbWith.rackUnits + 90, "David's count adds the bake time (rack)")
+
+console.log('JetBlue slider revenue')
+const sliderDay = { date: 'd', people: [], doughs: {}, shaped: { jetblue_sliders: 7150 } } as any
+const dkSl = computeDayKpi({ orders, customers, products: prods as any, standards: S, shapeMap: {}, roster, day: dayRec, mixLog: sliderDay })
+ok(S.jetblueSliderPrice === 0.55, 'default slider price is $0.55')
+ok(near(dkSl.extraRevenue, 3932.5) && near(dkSl.snapshot!.revenue, 390 + 3932.5), '7,150 sliders add $3,932.50 to the day')
+ok(near(dkSl.snapshot!.revByDistro.OTHER, dkBase.snapshot!.revByDistro.OTHER + 3932.5) && dkSl.invoices === dkBase.invoices, 'no distributor fee and no extra invoice')
+const dkSl2 = computeDayKpi({ orders, customers, products: prods as any, standards: { ...S, jetblueSliderPrice: 0.6 }, shapeMap: {}, roster, day: dayRec, mixLog: sliderDay })
+ok(near(dkSl2.extraRevenue, 4290), 'the price can be changed in the standards')
+ok(computeDayKpi({ orders, customers, products: prods as any, standards: S, shapeMap: {}, roster, day: dayRec, mixLog: null }).extraRevenue === 0, 'no sliders, no extra revenue')
+
+console.log('Rack oven KPI')
+const ovLoad = (start: string, end: string, minutes: number, units: number): OvenLoad => ({
+  kind: 'rack', date: '2026-11-09', start, end, minutes, product: 'Roll', group: 'bun_360', units,
+  pieces: [{ group: 'bun_360', family: '', units }] as any, raw: String(units), review: null, racks: 1, ovenMinutes: minutes, staggered: false, slider: false,
+})
+const ovenLog = summarizeOvenDay([ovLoad('04:00', '04:20', 20, 700), ovLoad('04:05', '04:25', 20, 700), ovLoad('05:00', '05:20', 20, 600)])   // two ovens overlap 04:05-04:20
+const ovenOrders = [order('c1', [['bun', 2000, 1]])]
+const ovenProds = [...prods, { id: 'bun', name: 'Hamburger Bun', category: 'BRIOCHE' }]
+const dkOv = computeDayKpi({ orders: ovenOrders, customers, products: ovenProds as any, standards: S, shapeMap: {}, roster, day: dayRec, mixLog: null, ovenDay: ovenLog } as any)
+const ovSnap = dkOv.snapshot!
+ok(ovSnap.ovenLoads === 3 && ovSnap.ovenUnits === 2000 && ovSnap.sliderUnits === null && ovSnap.sliderClockHours === null, 'three racks and their units are saved; no sliders logged')
+ok(near(ovSnap.ovenLogHours as number, 1) && near(ovSnap.ovenHours as number, 1), 'overlapping ovens both count: 60 oven minutes = 1.0 h')
+ok(near(ovSnap.ovenExpHours as number, dkOv.mixBake.rackHours) && (ovSnap.ovenPlanUnits as number) === dkOv.mixBake.rackUnits, 'expected oven hours and planned units come from the plan')
+ok(near(ovenUnitsPerHourOf(ovSnap) as number, 2000), 'units per oven hour = 2000 units / 1.0 h')
+ok(near(ovenEffOf(ovSnap) as number, ((ovSnap.ovenExpHours as number) / 1) * 100), 'oven efficiency = expected / used')
+const dkTyped = computeDayKpi({ orders: ovenOrders, customers, products: ovenProds as any, standards: S, shapeMap: {}, roster, day: { ...dayRec, actualRackHours: 2 }, mixLog: null, ovenDay: ovenLog } as any)
+ok(dkTyped.snapshot!.ovenHours === 2 && near(dkTyped.snapshot!.ovenLogHours as number, 1), 'a typed rack-hours value wins for efficiency but the logged hours stay for the rate')
+const dkNoLog = computeDayKpi({ orders: ovenOrders, customers, products: ovenProds as any, standards: S, shapeMap: {}, roster, day: dayRec, mixLog: null, ovenDay: null } as any).snapshot!
+ok(dkNoLog.ovenHours === null && dkNoLog.ovenLoads === null && dkNoLog.ovenUnits === null && ovenEffOf(dkNoLog) === null && ovenUnitsPerHourOf(dkNoLog) === null, 'no oven log and no typed hours: everything is blank, not zero')
+ok(ovenEffOf({ ...dkNoLog, ovenHours: undefined, ovenExpHours: undefined } as any) === null, 'older saved days without oven fields give blanks')
+const ovDay2 = { ...ovSnap, ovenHours: 3, ovenExpHours: 2, ovenLogHours: 3, ovenUnits: 300 } as DaySnapshot
+ok(near(ovenEffOver([ovSnap, ovDay2]) as number, ((ovSnap.ovenExpHours as number) + 2) / (1 + 3) * 100), 'week oven efficiency = total expected / total used')
+ok(near(ovenUnitsPerHourOver([ovSnap, ovDay2]) as number, (2000 + 300) / (1 + 3)), 'week units per hour = total units / total logged hours')
+ok(ovenEffOver([dkNoLog]) === null && ovenUnitsPerHourOver([dkNoLog]) === null, 'week blanks when no day has oven data')
+const wkOv = weekRollup('2026-11-09', [ovSnap, ovDay2], 100, DEFAULT_DISTRO)
+ok(near(wkOv.ovenEff as number, ovenEffOver([ovSnap, ovDay2]) as number) && near(wkOv.ovenUnitsPerHour as number, 575), 'the weekly roll-up carries both')
+
+console.log('JetBlue sliders per clock hour')
+const slRun: OvenLoad = { ...ovLoad('04:00', '06:10', 130, 3195), racks: 5, ovenMinutes: 75, staggered: true, slider: true }
+const dkSlOven = computeDayKpi({ orders: ovenOrders, customers, products: ovenProds as any, standards: S, shapeMap: {}, roster, day: dayRec, mixLog: null, ovenDay: summarizeOvenDay([slRun, ovLoad('08:00', '08:20', 20, 700)]) } as any).snapshot!
+ok(dkSlOven.sliderUnits === 3195 && near(dkSlOven.sliderClockHours as number, 130 / 60) && near(sliderPerHourOf(dkSlOven) as number, 3195 / (130 / 60), 5), '3,195 sliders in 130 minutes = about 1,475 per clock hour')
+ok(dkSlOven.ovenLoads === 6 && near(dkSlOven.ovenLogHours as number, (75 + 20) / 60), 'the slider run counts as 5 racks and 75 rack-minutes in the oven hours')
+ok(sliderPerHourOf(ovSnap) === null && sliderPerHourOver([ovSnap]) === null, 'no slider entries, no slider rate')
+ok(near(sliderPerHourOver([dkSlOven, { ...dkSlOven, sliderUnits: 1000, sliderClockHours: 1 }]) as number, (3195 + 1000) / (130 / 60 + 1), 5), 'week slider rate = total sliders / total clock hours')
+ok(near(weekRollup('2026-11-09', [dkSlOven], 100, DEFAULT_DISTRO).sliderPerHour as number, 3195 / (130 / 60), 5), 'the weekly roll-up carries it')
 
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

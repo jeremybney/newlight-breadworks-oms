@@ -118,7 +118,7 @@ const fixed = day.find(l => l.raw === '483')!
 ok(fixed.minutes === 45 || fixed.minutes === 55 || fixed.minutes > 0, 'an end time entered after midnight is repaired or falls back to the sheet minutes')
 const sm = summarizeOvenDay(day)
 ok(sm.review.length === 1 && sm.review[0].raw === 'about a rack', 'one load needs review')
-ok(Math.round(sm.byGroup['bun_440'].loads) === 4 && Math.round(sm.rackMinutes) === sm.rackLoads.reduce((t, l) => t + l.minutes, 0), 'logged minutes by group')
+ok(Math.round(sm.byGroup['bun_440'].loads) === 4 && Math.round(sm.rackMinutes) === sm.rackLoads.reduce((t, l) => t + l.ovenMinutes, 0), 'logged minutes by group')
 const split = summarizeOvenDay([{ ...hoagie, pieces: [{ group: 'bun_440', family: '' as Family, units: 60 }, { group: 'bun_360', family: 'milk' as Family, units: 60 }], units: 120, minutes: 20 }])
 ok(Math.round(split.byGroup['bun_440'].minutes) === 10 && Math.round(split.byGroup['bun_360|milk'].minutes) === 10, 'a combined load shares its minutes between its pieces by units')
 const deckCsv = [
@@ -130,6 +130,36 @@ ok(dp.kind === 'deck' && dp.loads[0].minutes === 50 && dp.loads[0].units === 48 
 ok(parseOvenCsv('a,b,c\n1,2,3') === null, 'a tab with other headings is not guessed at')
 const mixed = { ...day[0], pieces: [{ group: 'bun_360', family: 'milk' as Family, units: 10 }, { group: 'bun_440', family: '' as Family, units: 10 }] }
 ok(mixedTemperature(mixed), 'a combined load of 360F and 440F items is flagged')
+
+console.log('Racks inside one entry, and JetBlue sliders')
+ok(JSON.stringify(classifyRack('JetBlue Slider')) === JSON.stringify({ group: 'bun_360', cap: 640, family: 'brioche' }), 'JetBlue Slider: 640 per rack, 360F bun group')
+ok(classifyRack('Milk Burger Bun')!.cap === 216, 'ordinary buns stay at 216 per rack')
+const rackCsv2 = [
+  'Timestamp,FECHA (DATE),HORA DE INICIO (START TIME),HORA DE FIN (END TIME),UNIDADES,Nombre,PRODUCTO,Week Start,Bake Minutes',
+  '12/12/2026 8:00:00,12/12/2026,4:00:00 AM,6:10:00 AM,3195,,JetBlue Slider,12/7/2026,130',
+  '12/12/2026 8:01:00,12/12/2026,4:00:00 AM,6:10:00 AM,3195,,Milk Burger Bun,12/7/2026,130',
+  '12/12/2026 8:02:00,12/12/2026,8:50:00 AM,9:45:00 AM,48 milk,,Pullman (Grande),12/7/2026,55',
+  '12/12/2026 8:03:00,12/12/2026,9:05:00 AM,9:25:00 AM,170,,Hoagie,12/7/2026,20',
+  '12/12/2026 8:04:00,12/12/2026,9:30:00 AM,9:45:00 AM,216,,Milk Burger Bun,12/7/2026,15',
+  '12/12/2026 8:05:00,12/12/2026,1:00:00 AM,1:20:00 AM,168,,Pullman (Grande),12/7/2026,20',
+  '12/12/2026 8:06:00,12/12/2026,12:00:00 AM,5:30:00 AM,9000,,Milk Burger Bun,12/7/2026,',
+  '12/12/2026 8:07:00,12/12/2026,9:50:00 AM,10:40:00 AM,11 sourdough,,Pullman (Grande),12/7/2026,50',
+].join('\n')
+const d12 = parseOvenCsv(rackCsv2)!.loads
+const sl = d12[0], slBun = d12[1], milk48 = d12[2], hoag = d12[3], oneRack = d12[4], pull168 = d12[5], nine = d12[6], sourP = d12[7]
+ok(sl.racks === 5 && sl.staggered && sl.ovenMinutes === 75 && sl.slider && sl.minutes === 130, '3,195 JetBlue sliders = 5 racks, a long run, counted at 5 x 15 min; clock time kept')
+ok(slBun.racks === 15 && slBun.staggered && slBun.ovenMinutes === 225 && slBun.slider, 'the same run logged as buns (216 per rack) is read as a long bun run and counts as a slider run')
+ok(milk48.racks === 2 && !milk48.staggered && milk48.ovenMinutes === 110 && !milk48.slider, '"48 milk" in 55 minutes = 2 racks together = 110 rack-minutes')
+ok(hoag.racks === 2 && hoag.ovenMinutes === 40 && !hoag.review, '170 hoagies = 2 racks x 20 min')
+ok(oneRack.racks === 1 && oneRack.ovenMinutes === 15 && !oneRack.staggered && !oneRack.slider, 'one full rack is unchanged')
+ok(pull168.racks === 7 && !pull168.staggered && !!pull168.review && /check the units/.test(pull168.review as string), '168 pullmans in 20 minutes is flagged for review')
+ok(nine.racks === 42 && nine.staggered && nine.ovenMinutes === 630 && nine.slider && !!nine.review, '9,000 buns with no readable time: counted by rack at the guide time, flagged for review')
+ok(sourP.racks === 1 && sourP.ovenMinutes === 50, 'a pullman entry with sourdough units reads as one rack')
+const sm12 = summarizeOvenDay(d12)
+ok(sm12.sliderUnits === 3195 * 2 && sm12.sliderClockMinutes === 260, 'slider units and clock minutes: entries with no readable time are left out of the clock rate')
+ok(sm12.rackCount === d12.reduce((t, l) => t + l.racks, 0) && Math.round(sm12.rackMinutes) === d12.reduce((t, l) => t + l.ovenMinutes, 0), 'day totals add up racks and rack-minutes')
+const mbSlider = computeMixBake([], [], { ...DEFAULT_STANDARDS, ovenTurnaroundMin: 6 }, [{ cls: 'bun', units: 7150, project: 'JetBlue slider rolls' } as any])
+ok(mbSlider.rackEquivalents === 12 && Math.abs(mbSlider.rackHours - (12 * 21) / 60) < 1e-9 && mbSlider.rackUnits === 7150, '7,150 sliders in the plan: 12 racks at 640 per rack, 4.2 oven hours')
 
 console.log(`\n${pass} passed, ${fail} failed`)
 if (fail) process.exit(1)
