@@ -122,7 +122,7 @@ export interface DaySnapshot {
   effPct: number | null           // overall efficiency over the departments that have actuals
   mixKg: number
   sourActual: number | null
-  extraRevenue: number            // challah and Sicilians counted from David's page (already inside revenue)
+  extraRevenue: number            // challah, Sicilians and JetBlue sliders counted from David's page (already inside revenue)
   zeroPriced: string[]            // "Customer: product" for order lines with no price
   savedAt?: string
 }
@@ -135,7 +135,7 @@ export interface DayKpi {
   mixBake: ReturnType<typeof computeMixBake>
   extras: ExtraItem[]
   autoExtras: ExtraItem[]
-  extraRevenue: number            // revenue that is not on invoices (challah, Sicilians, farmers market)
+  extraRevenue: number            // revenue that is not on OMS invoices (challah, Sicilians, JetBlue sliders, farmers market)
   invoices: number                // invoices for the day, plus one for a market day without a market order
   farmersMarket: { on: boolean; auto: boolean }
   snapshot: DaySnapshot | null    // null until the Gusto hours are uploaded
@@ -186,6 +186,7 @@ export function computeDayKpi(x: DayInputs): DayKpi {
     (Number(sh.challah_6ft) || 0) * x.standards.challah6Price +
     (Number(sh.challah_3ft) || 0) * x.standards.challah3Price +
     (Number(sh.sicilian) || 0) * x.standards.sicilianPrice +
+    (Number(sh.jetblue_sliders) || 0) * x.standards.jetblueSliderPrice +
     (fmOn ? x.standards.farmersMarketRevenue : 0),
   )
   const invoices = rev.invoices + fmExtraInvoice
