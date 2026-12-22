@@ -3,7 +3,7 @@
 // Day numbers come from the day's saved KPI snapshot (laborDays/{date}.kpi); week numbers use the same
 // weekRollup the KPI Dashboard uses, so the email always matches the dashboard.
 import { format, parseISO } from 'date-fns'
-import { DaySnapshot, DistroSettings, Status, WeekRollup, dailyNumbers, packEffOf, statusesFor } from './kpi'
+import { DaySnapshot, DistroSettings, Status, WeekRollup, dailyNumbers, ovenEffOf, ovenUnitsPerHourOf, packEffOf, sliderPerHourOf, statusesFor } from './kpi'
 import { LaborStandards, efficiencyStatus } from './labor'
 
 export type DayState =
@@ -50,7 +50,23 @@ function dayRows(snap: DaySnapshot, s: LaborStandards, d: DistroSettings): Row[]
     { label: 'Labor hours', value: `${hrs1(snap.totalHours)} total · ${hrs1(snap.packHours)} pack · ${hrs1(snap.prodHours)} production` },
     { label: 'Pack efficiency', value: pct0(packEffOf(snap)), status: efficiencyStatus(packEffOf(snap), s), target: `≥ ${s.effGreen}%` },
     { label: 'Efficiency (all departments)', value: snap.effPct === null ? '—' : `${snap.effPct.toFixed(0)}%` },
+    { label: 'Rack oven efficiency', value: pct0(ovenEffOf(snap)), status: efficiencyStatus(ovenEffOf(snap), s), target: `≥ ${s.effGreen}%` },
+    { label: 'Rack oven', value: ovenDetail(snap) },
   ]
+}
+
+/** One line on the day's rack oven: hours used vs expected, loads and units logged vs planned, units per oven hour. */
+function ovenDetail(snap: DaySnapshot): string {
+  if (snap.ovenHours === undefined) return 'not saved for this day yet (open the Labor page for the date once)'
+  const parts: string[] = []
+  if (snap.ovenHours !== null && snap.ovenHours !== undefined) parts.push(`${hrs1(snap.ovenHours)} used vs ${hrs1(snap.ovenExpHours ?? 0)} expected`)
+  else parts.push(`no oven hours (${hrs1(snap.ovenExpHours ?? 0)} expected)`)
+  if (snap.ovenLoads) parts.push(`${snap.ovenLoads} racks · ${Math.round(snap.ovenUnits ?? 0).toLocaleString('en-US')} units logged vs ${Math.round(snap.ovenPlanUnits ?? 0).toLocaleString('en-US')} planned`)
+  const uph = ovenUnitsPerHourOf(snap)
+  if (uph !== null) parts.push(`${Math.round(uph).toLocaleString('en-US')} units per oven hour`)
+  const sph = sliderPerHourOf(snap)
+  if (sph !== null) parts.push(`JetBlue sliders ${Math.round(sph).toLocaleString('en-US')} per clock hour`)
+  return parts.join(' · ')
 }
 
 function weekRows(w: WeekRollup, s: LaborStandards): Row[] {
@@ -67,6 +83,9 @@ function weekRows(w: WeekRollup, s: LaborStandards): Row[] {
     { label: 'Labor hours', value: hrs1(w.totalHours) },
     { label: 'Pack efficiency', value: pct0(w.packEff), status: efficiencyStatus(w.packEff, s), target: `≥ ${s.effGreen}%` },
     { label: 'Avg efficiency (all departments)', value: w.avgEff === null ? '—' : `${w.avgEff.toFixed(0)}%` },
+    { label: 'Rack oven efficiency', value: pct0(w.ovenEff), status: efficiencyStatus(w.ovenEff, s), target: `≥ ${s.effGreen}%` },
+    { label: 'Units per oven hour', value: w.ovenUnitsPerHour === null ? '—' : Math.round(w.ovenUnitsPerHour).toLocaleString('en-US') },
+    { label: 'JetBlue sliders per clock hour', value: w.sliderPerHour === null ? '—' : Math.round(w.sliderPerHour).toLocaleString('en-US') },
   ]
 }
 
