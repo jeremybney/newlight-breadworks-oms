@@ -885,7 +885,7 @@ function PerformanceTab({
             <div className="text-xs uppercase tracking-wide text-bark-800/60">Revenue</div>
             <div className="font-display text-2xl mt-1">{money(dn.revenue)}</div>
             <div className="text-xs text-bark-800/60 mt-1">
-              {invoices} invoices{extraRevenue > 0 ? ` · includes ${money(extraRevenue)} challah, Sicilians and farmers market` : ''} · weekly view uses actual distribution and ingredient costs
+              {invoices} invoices{extraRevenue > 0 ? ` · includes ${money(extraRevenue)} challah, Sicilians, JetBlue sliders and farmers market` : ''} · weekly view uses actual distribution and ingredient costs
             </div>
           </div>
         </div>
@@ -1243,6 +1243,7 @@ function SettingsTab({
           {field("6' challah ($ each)", 'challah6Price')}
           {field("3' challah ($ each)", 'challah3Price')}
           {field('Sicilian ($ each)', 'sicilianPrice')}
+          {field('JetBlue slider ($ each)', 'jetblueSliderPrice', 'Invoiced separately in FreshBooks; counted on the days they are made')}
           {field('Farmers market day ($)', 'farmersMarketRevenue', 'Direct sales, not invoiced')}
         </div>
         <div className="grid md:grid-cols-2 gap-4 mt-4">

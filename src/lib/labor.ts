@@ -51,6 +51,7 @@ export interface LaborStandards {
   challah6Price: number           // $ each, sold without an order (counted from David's page)
   challah3Price: number
   sicilianPrice: number
+  jetblueSliderPrice: number      // $ each; produced over several days, invoiced once in FreshBooks, so counted on the production day
   farmersMarketRevenue: number    // direct sales on a market day, not invoiced (Westhampton Beach FM)
   marketCustomers: string[]       // an order from one of these means it was a market day
   zeroPriceOk: string[]           // customers whose $0 order lines are expected (no warning)
@@ -103,6 +104,7 @@ export const DEFAULT_STANDARDS: LaborStandards = {
   challah6Price: 250,
   challah3Price: 95,
   sicilianPrice: 3.56,
+  jetblueSliderPrice: 0.55,
   farmersMarketRevenue: 600,
   marketCustomers: ['westhampton market'],
   zeroPriceOk: ['sample', 'westhampton market', 'fini', 'kelly - challah'],
