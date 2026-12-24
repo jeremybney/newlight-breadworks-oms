@@ -5,7 +5,7 @@ import {
   mergeDistro, revenueSplit, schrippsWeekEndingFor, schrippsWeeksFor, weekRollup, weeklyDistribution, weeklyIngredientCost,
 } from '../../src/lib/kpi'
 import {
-  DEFAULT_STANDARDS, LaborDay, MixLogDay, autoExtrasFromMixLog, computeMixBake, computeShape, laborDollars, sourActualOf,
+  DEFAULT_STANDARDS, LaborDay, MixLogDay, autoExtrasFromMixLog, computeMixBake, computeShape, laborDollars, parseCsv, parseGustoHours, sourActualOf, splitHours,
 } from '../../src/lib/labor'
 import { OvenLoad, summarizeOvenDay } from '../../src/lib/oven'
 
@@ -254,6 +254,55 @@ ok(dkSlOven.ovenLoads === 6 && near(dkSlOven.ovenLogHours as number, (75 + 20) /
 ok(sliderPerHourOf(ovSnap) === null && sliderPerHourOver([ovSnap]) === null, 'no slider entries, no slider rate')
 ok(near(sliderPerHourOver([dkSlOven, { ...dkSlOven, sliderUnits: 1000, sliderClockHours: 1 }]) as number, (3195 + 1000) / (130 / 60 + 1), 5), 'week slider rate = total sliders / total clock hours')
 ok(near(weekRollup('2026-11-09', [dkSlOven], 100, DEFAULT_DISTRO).sliderPerHour as number, 3195 / (130 / 60), 5), 'the weekly roll-up carries it')
+
+console.log('Overtime from the Gusto file')
+const gustoCsv = [
+  '"Robinson Foods Inc."','"5410 Tonnelle Avenue"','"North Bergen","NJ","07047"','','"Hours"',
+  '"Date range","11/24/2026-11/24/2026"','"Date range","12/19/2026-12/19/2026"','"Hours"',
+  '"Name","Title","Manager","Total hours","Regular hours","Overtime","Double overtime","Paid time off","Unpaid time off"',
+  '"Gustavo Alvarado","Contractor","-","0","-","-","-","-","-"',
+  '"Gustavo Alvarado","Contractor","-","0","-","-","-","-","-"',
+  '"Grace Briones Rezabala","Contractor","-","11.483","-","-","-","-","-"',
+  '"David Silva","Bakery Supervisor","Karen Crook","7.017","0","7.017","","",""',
+  '"Edith Example","Bakery Lead","Karen Crook","9","8","0.5","0.5","",""',
+  '','""','"Hours for Silva, David"',
+].join('\n')
+const gp = parseGustoHours(parseCsv(gustoCsv))
+ok(gp.date === '2026-12-19', 'date from the last date-range line')
+ok(gp.people.length === 4 && gp.people.filter(p => p.name === 'Gustavo Alvarado').length === 1, 'a row repeated word for word is read once')
+const dsv = gp.people.find(p => p.name === 'David Silva')!
+ok(dsv.totalHours === 7.017 && dsv.overtimeHours === 7.017 && dsv.doubleOvertimeHours === 0, "David's overtime hours are read from the Overtime column")
+ok(gp.people.find(p => p.name === 'Grace Briones Rezabala')!.overtimeHours === 0, 'contractors ("-") have no overtime')
+const edt = gp.people.find(p => p.name === 'Edith Example')!
+ok(edt.overtimeHours === 0.5 && edt.doubleOvertimeHours === 0.5, 'double overtime is read too')
+const otRoster = {
+  'david silva': { name: 'David Silva', dept: 'production' as const, rate: 22 },
+  'grace briones rezabala': { name: 'Grace Briones Rezabala', dept: 'packaging' as const, rate: 17 },
+  'gustavo alvarado': { name: 'Gustavo Alvarado', dept: 'production' as const, rate: 17 },
+  'edith example': { name: 'Edith Example', dept: 'production' as const, rate: 20 },
+}
+const sp2 = splitHours(gp.people, otRoster)
+ok(sp2.unknown.length === 0 && sp2.overtime.length === 2, 'overtime saved only for people who have some')
+ok(sp2.overtime.find(o => o.name === 'David Silva')!.ot === 7.017 && near(sp2.overtimeHours, 7.017 + 0.5 + 0.5), 'day overtime hours = overtime + double overtime')
+const dayHours = sp2.rows
+const olab = laborDollars(dayHours, otRoster, 15.5, { overtime: sp2.overtime, multiplier: 1.5 })
+const straight = laborDollars(dayHours, otRoster, 15.5)
+ok(straight.premium === 0 && near(straight.total, 7.017 * 22 + 11.483 * 17 + 9 * 20), 'no overtime options: same dollars as before')
+ok(near(olab.premium, 7.017 * 22 * 0.5 + 20 * (0.5 * 0.5 + 0.5 * 1)), 'premium = overtime x rate x 0.5 plus double overtime x rate x 1.0')
+ok(near(olab.total, straight.total + olab.premium) && near(olab.production, straight.production + olab.premium), 'the premium is added to the total and to the department')
+const split2 = [{ name: 'David Silva', hours: 2, dept: 'packaging' as const }, { name: 'David Silva', hours: 5.017, dept: 'production' as const }]
+const ls2 = laborDollars(split2, otRoster, 15.5, { overtime: [{ name: 'David Silva', ot: 7.017, dot: 0 }], multiplier: 1.5 })
+ok(near(ls2.pack, 2 * 22) && near(ls2.production, 5.017 * 22 + 7.017 * 22 * 0.5), 'a split day: the premium goes to the department with most of his hours')
+ok(laborDollars(dayHours, otRoster, 15.5, { overtime: [{ name: 'Someone Else', ot: 5, dot: 0 }], multiplier: 1.5 }).premium === 0, 'overtime for a person not counted that day adds nothing')
+const davidOt = [{ name: 'David Silva', ot: 7.017, dot: 0 }]
+ok(laborDollars(dayHours, otRoster, 15.5, { overtime: davidOt, multiplier: 1 }).premium === 0 && laborDollars(dayHours, otRoster, 15.5, { overtime: davidOt }).premium === 0, 'multiplier 1 (or none): no premium on overtime hours')
+ok(near(laborDollars(dayHours, otRoster, 15.5, { overtime: [{ name: 'David Silva', ot: 7.017, dot: 0 }], multiplier: 2 }).premium, 7.017 * 22), 'the multiplier is a setting (2.0 doubles the overtime hours)')
+ok(DEFAULT_STANDARDS.overtimeMultiplier === 1.5, 'default multiplier is time-and-a-half')
+const dkOt = computeDayKpi({ orders, customers, products: prods as any, standards: S, shapeMap: {}, roster, day: { ...dayRec, people: [{ name: 'Jefferson', hours: 8, dept: 'production' }, { name: 'Ana', hours: 6, dept: 'packaging' }], overtime: [{ name: 'Jefferson', ot: 3, dot: 0 }] }, mixLog: null })
+ok(near(dkOt.snapshot!.overtimeDollars as number, 3 * 18 * 0.5) && near(dkOt.snapshot!.laborDollars, 237 + 27) && dkOt.snapshot!.overtimeHours === 3, 'the day snapshot carries overtime hours and dollars, and labor $ includes the premium')
+ok(near(dailyNumbers(dkOt.snapshot!, DEFAULT_DISTRO).overtimeDollars, 27), 'daily numbers carry it')
+ok(near(weekRollup('2026-11-09', [dkOt.snapshot!, dk.snapshot!], 100, DEFAULT_DISTRO).overtimeDollars, 27) && weekRollup('2026-11-09', [dkOt.snapshot!, dk.snapshot!], 100, DEFAULT_DISTRO).overtimeHours === 3, 'the week adds it up')
+ok(dk.snapshot!.overtimeDollars === 0 && dk.snapshot!.overtimeHours === 0, 'a day without overtime shows zero')
 
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)
