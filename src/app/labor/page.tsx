@@ -661,6 +661,7 @@ function PerformanceTab({
       packHours: split.packHours,
       productionHours: split.productionHours,
       overtimeHours: split.overtimeHours,
+      overtime: split.overtime,
     })
     if (parsed.date !== date) setDate(parsed.date)
     toast.success(`Hours saved for ${format(parseISO(parsed.date), 'EEE MMM d')}`)
@@ -874,7 +875,7 @@ function PerformanceTab({
           <div className="card p-4">
             <div className="text-xs uppercase tracking-wide text-bark-800/60">Labor %</div>
             <div className="font-display text-2xl mt-1" style={{ color: KPI_COLOR[st.laborPct] }}>{dn.laborPct !== null ? `${dn.laborPct.toFixed(1)}%` : '—'}</div>
-            <div className="text-xs text-bark-800/60 mt-1">{money(dn.laborDollars)} of {money(dn.revenue)}</div>
+            <div className="text-xs text-bark-800/60 mt-1">{money(dn.laborDollars)} of {money(dn.revenue)}{dn.overtimeDollars > 0 ? ` · includes ${money(dn.overtimeDollars)} overtime` : ''}</div>
           </div>
           <div className="card p-4">
             <div className="text-xs uppercase tracking-wide text-bark-800/60">Net contribution %</div>
@@ -1224,6 +1225,7 @@ function SettingsTab({
         </p>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           {field('Default hourly rate ($)', 'defaultHourlyRate', 'For anyone with no rate of their own')}
+          {field('Overtime pay multiplier (×)', 'overtimeMultiplier', 'Time-and-a-half = 1.5. Applies to the overtime hours Gusto reports')}
           {field('CPLH green at or above ($)', 'cplhGreen')}
           {field('CPLH amber at or above ($)', 'cplhAmber')}
           {field('Production CPLH green ($)', 'prodCplhGreen')}
