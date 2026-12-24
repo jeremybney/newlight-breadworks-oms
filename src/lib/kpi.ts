@@ -112,7 +112,9 @@ export interface DaySnapshot {
   totalHours: number
   packHours: number
   prodHours: number
-  laborDollars: number
+  laborDollars: number            // includes the overtime premium
+  overtimeHours?: number          // Gusto's overtime and double-overtime hours that day
+  overtimeDollars?: number        // the extra paid for those hours (already inside laborDollars)
   laborPack: number
   laborProd: number
   expPack: number
@@ -206,7 +208,7 @@ export function computeDayKpi(x: DayInputs): DayKpi {
     const totalHours = day.totalHours ?? 0
     const packHours = day.packHours ?? 0
     const prodHours = day.productionHours ?? 0
-    const labor = laborDollars(day.people, x.roster, x.standards.defaultHourlyRate)
+    const labor = laborDollars(day.people, x.roster, x.standards.defaultHourlyRate, { overtime: day.overtime, multiplier: x.standards.overtimeMultiplier })
     const override = day.revenueOverride && day.revenueOverride > 0 ? day.revenueOverride : null
 
     const kgLogged = mixLogKg(x.mixLog)
@@ -240,6 +242,8 @@ export function computeDayKpi(x: DayInputs): DayKpi {
       packHours: r2(packHours),
       prodHours: r2(prodHours),
       laborDollars: r2(labor.total),
+      overtimeHours: r2((day.overtime || []).reduce((t, o) => t + (o.ot || 0) + (o.dot || 0), 0)),
+      overtimeDollars: r2(labor.premium),
       laborPack: r2(labor.pack),
       laborProd: r2(labor.production),
       expPack: r2(pack.expectedHours),
@@ -279,6 +283,7 @@ export interface DailyNumbers {
   packaging: number
   grossContribution: number
   laborDollars: number
+  overtimeDollars: number         // part of laborDollars
   netContribution: number
   laborPct: number | null
   netPct: number | null
@@ -308,6 +313,7 @@ export function dailyNumbers(s: DaySnapshot, distro: DistroSettings): DailyNumbe
     distribution, ingredients, packaging,
     grossContribution: gross,
     laborDollars: s.laborDollars,
+    overtimeDollars: s.overtimeDollars ?? 0,
     netContribution: net,
     laborPct: s.revenue > 0 ? (s.laborDollars / s.revenue) * 100 : null,
     netPct: s.revenue > 0 ? (net / s.revenue) * 100 : null,
@@ -488,6 +494,8 @@ export interface WeekRollup {
   totalHours: number
   packHours: number
   laborDollars: number
+  overtimeDollars: number         // part of laborDollars: the extra paid for overtime hours
+  overtimeHours: number
   laborPct: number | null
   distro: DistroCost
   distroPct: number | null
@@ -570,6 +578,8 @@ export function weekRollup(
   const totalHours = sum(s => s.totalHours)
   const packHours = sum(s => s.packHours)
   const labor = sum(s => s.laborDollars)
+  const overtimeDollars = sum(s => s.overtimeDollars ?? 0)
+  const overtimeHours = sum(s => s.overtimeHours ?? 0)
   const distro = weeklyDistribution(snaps, weekStart, settings)
   const packaging = revenue * settings.packagingPct / 100
   const gross = revenue - distro.total - ingredients - packaging
@@ -584,6 +594,7 @@ export function weekRollup(
     avgInvoice: invoices > 0 ? revenue / invoices : null,
     totalHours, packHours,
     laborDollars: labor,
+    overtimeDollars, overtimeHours,
     laborPct: pct(labor),
     distro,
     distroPct: pct(distro.total),
