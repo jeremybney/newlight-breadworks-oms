@@ -5,7 +5,7 @@ import { useAuth } from '@/lib/auth-context'
 import {
   ClipboardList, BarChart2, Settings, Printer,
   FlaskConical, LogOut, Wheat, ChevronRight,
-  TrendingUp, Edit3, Package, FileSpreadsheet, X, Gauge, FileInput, Scale, LineChart, CalendarClock,
+  TrendingUp, Edit3, Package, FileSpreadsheet, X, Gauge, FileInput, Scale, LineChart, CalendarClock, Users,
 } from 'lucide-react'
 import { useEffect } from 'react'
 
@@ -20,6 +20,7 @@ const NAV_ITEMS = [
   { href: '/reports',         label: 'Reports',      icon: FileSpreadsheet, roles: ['admin', 'staff'] },
   { href: '/kpi',             label: 'KPI Dashboard', icon: LineChart,      roles: ['admin'] },
   { href: '/labor',           label: 'Labor',        icon: Gauge,           roles: ['admin'] },
+  { href: '/crew',            label: 'Crew Hours',   icon: Users,           roles: ['admin'], flag: 'crewHoursViewer' },
   { href: '/ingredients',     label: 'Ingredients',  icon: Scale,           roles: ['admin'] },
   { href: '/admin',           label: 'Customers',    icon: Settings,        roles: ['admin'] },
   { href: '/standing-orders', label: 'Standing Orders', icon: CalendarClock, roles: ['admin'] },
@@ -39,7 +40,7 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
   useEffect(() => { onClose() }, [pathname])
 
   const visibleItems = NAV_ITEMS.filter(item =>
-    appUser ? item.roles.includes(appUser.role) : false
+    appUser ? (item.roles.includes(appUser.role) || (!!item.flag && (appUser as any)[item.flag] === true)) : false
   )
 
   const navContent = (
