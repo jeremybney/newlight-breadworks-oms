@@ -308,7 +308,7 @@ export default function KpiDashboardPage() {
                 sub="excludes pack hours" />
               <Kpi label="Labor %" value={pct1(cur.laborPct)} status={st.laborPct}
                 delta={delta(cur.laborPct, prev?.laborPct ?? null, n => `${n.toFixed(1)} pts`, true)}
-                sub={`${money(cur.laborDollars)} of ${money(cur.revenue)}`} />
+                sub={`${money(cur.laborDollars)} of ${money(cur.revenue)}${cur.overtimeDollars > 0 ? ` · includes ${money(cur.overtimeDollars)} overtime` : ''}`} />
               <Kpi label="Net contribution %" value={pct1(cur.netPct)} status={st.netPct}
                 delta={delta(cur.netPct, prev?.netPct ?? null, n => `${n.toFixed(1)} pts`)}
                 sub={`${money(cur.netContribution)} net`} />
