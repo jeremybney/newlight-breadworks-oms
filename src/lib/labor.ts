@@ -37,6 +37,7 @@ export interface LaborStandards {
   rackRacksPerHour: number        // racks the rack oven should clear per oven hour
   deckUnitsPerHour: number        // loaves the deck oven should clear per oven hour
   defaultHourlyRate: number       // $/hour for anyone on the roster with no rate of their own
+  overtimeMultiplier: number      // pay for Gusto's overtime hours as a multiple of the rate (time-and-a-half = 1.5)
   // Dashboard targets (starting values, edit on the Standards tab)
   cplhGreen: number               // CPLH ($ net contribution per labor hour) at or above = green
   cplhAmber: number
@@ -91,6 +92,7 @@ export const DEFAULT_STANDARDS: LaborStandards = {
   rackRacksPerHour: 3,
   deckUnitsPerHour: 65,
   defaultHourlyRate: 15.5,
+  overtimeMultiplier: 1.5,
   cplhGreen: 45,
   cplhAmber: 35,
   prodCplhGreen: 60,
@@ -589,7 +591,7 @@ export function efficiencyStatus(pct: number | null, standards: LaborStandards):
 }
 
 // ─── GUSTO "TIME TRACKING HOURS" FILE ─────────────────────────────────────────
-export interface GustoPerson { name: string; title: string; totalHours: number; overtimeHours: number }
+export interface GustoPerson { name: string; title: string; totalHours: number; overtimeHours: number; doubleOvertimeHours: number }
 export interface GustoParsed { date: string; people: GustoPerson[] }
 
 function cellText(v: any): string {
@@ -646,16 +648,21 @@ export function parseGustoHours(rows: any[][]): GustoParsed {
   const iTitle = header.indexOf('title')
   const iTotal = header.indexOf('total hours')
   const iOT = header.indexOf('overtime')
+  const iDOT = header.indexOf('double overtime')
   const people: GustoPerson[] = []
   for (let i = headerIdx + 1; i < rows.length; i++) {
     const name = cellText(rows[i][iName])
     if (!name) break // blank row ends the summary table
-    people.push({
+    const person: GustoPerson = {
       name,
       title: iTitle >= 0 ? cellText(rows[i][iTitle]) : '',
       totalHours: toNumber(rows[i][iTotal]),
       overtimeHours: iOT >= 0 ? toNumber(rows[i][iOT]) : 0,
-    })
+      doubleOvertimeHours: iDOT >= 0 ? toNumber(rows[i][iDOT]) : 0,
+    }
+    // A row repeated word for word is read once (the summary table should never list a person twice).
+    if (people.some(q => nameKey(q.name) === nameKey(person.name) && q.totalHours === person.totalHours && q.overtimeHours === person.overtimeHours && q.doubleOvertimeHours === person.doubleOvertimeHours)) continue
+    people.push(person)
   }
   if (!people.length) throw new Error('No employees were found in the summary table.')
   return { date, people }
@@ -696,10 +703,14 @@ export type LaborDept = 'packaging' | 'production' | 'ignore'
 export interface RosterEntry { name: string; dept: LaborDept; rate?: number | null } // rate = $/hour
 export type Roster = Record<string, RosterEntry> // key = nameKey(name)
 
+/** One person's overtime for one day. ot = Gusto's overtime hours; dot = double-overtime hours. Both are part of the person's total hours. */
+export interface OvertimeRow { name: string; ot: number; dot: number }
+
 export interface LaborDay {
   date: string // production date
   uploadedAt?: string
   people?: { name: string; hours: number; dept: LaborDept }[]
+  overtime?: OvertimeRow[]          // each person's overtime hours that day, as Gusto reports them (paid at the overtime multiplier)
   totalHours?: number
   packHours?: number
   productionHours?: number
@@ -717,35 +728,59 @@ export interface LaborDay {
 export function splitHours(
   people: GustoPerson[],
   roster: Roster,
-): { totalHours: number; packHours: number; productionHours: number; overtimeHours: number; unknown: GustoPerson[]; rows: { name: string; hours: number; dept: LaborDept }[] } {
+): { totalHours: number; packHours: number; productionHours: number; overtimeHours: number; unknown: GustoPerson[]; rows: { name: string; hours: number; dept: LaborDept }[]; overtime: OvertimeRow[] } {
   let pack = 0, prod = 0, ot = 0
   const unknown: GustoPerson[] = []
   const rows: { name: string; hours: number; dept: LaborDept }[] = []
+  const overtime: OvertimeRow[] = []
   people.forEach(p => {
     const entry = roster[nameKey(p.name)]
     if (!entry) { unknown.push(p); return }
     rows.push({ name: p.name, hours: p.totalHours, dept: entry.dept })
     if (entry.dept === 'packaging') pack += p.totalHours
     else if (entry.dept === 'production') prod += p.totalHours
-    ot += p.overtimeHours
+    ot += p.overtimeHours + p.doubleOvertimeHours
+    if (entry.dept !== 'ignore' && (p.overtimeHours > 0 || p.doubleOvertimeHours > 0)) overtime.push({ name: p.name, ot: p.overtimeHours, dot: p.doubleOvertimeHours })
   })
-  return { totalHours: pack + prod, packHours: pack, productionHours: prod, overtimeHours: ot, unknown, rows }
+  return { totalHours: pack + prod, packHours: pack, productionHours: prod, overtimeHours: ot, unknown, rows, overtime }
 }
 
 // ─── LABOR DOLLARS ────────────────────────────────────────────────────────────
+export const DOUBLE_OVERTIME_MULTIPLIER = 2
+
 // Pay for one day: hours x each person's own rate (or the default rate). People left out are not counted.
+// Overtime: the hours are already inside the person's hours, so only the extra is added here:
+// overtime hours x rate x (multiplier - 1), double-overtime hours x rate x (2 - 1). The extra goes to the department
+// where the person worked the most hours that day.
 export function laborDollars(
   people: { name: string; hours: number; dept: LaborDept }[] | undefined,
   roster: Roster,
   defaultRate: number,
-): { total: number; pack: number; production: number } {
-  let pack = 0, production = 0
+  opts?: { overtime?: OvertimeRow[]; multiplier?: number },
+): { total: number; pack: number; production: number; premium: number } {
+  let pack = 0, production = 0, premium = 0
+  const rateOf = (name: string) => {
+    const r = roster[nameKey(name)]?.rate
+    return typeof r === 'number' && r > 0 ? r : defaultRate
+  }
+  const mostHours = new Map<string, { dept: LaborDept; hours: number }>()
   ;(people || []).forEach(p => {
     if (p.dept === 'ignore') return
-    const r = roster[nameKey(p.name)]?.rate
-    const rate = typeof r === 'number' && r > 0 ? r : defaultRate
+    const rate = rateOf(p.name)
     if (p.dept === 'packaging') pack += p.hours * rate
     else production += p.hours * rate
+    const k = nameKey(p.name)
+    const cur = mostHours.get(k)
+    if (!cur || p.hours > cur.hours) mostHours.set(k, { dept: p.dept, hours: p.hours })
   })
-  return { total: pack + production, pack, production }
+  const mult = opts?.multiplier && opts.multiplier > 0 ? opts.multiplier : 1
+  ;(opts?.overtime || []).forEach(o => {
+    const where = mostHours.get(nameKey(o.name))
+    if (!where) return                       // not counted that day, or left out
+    const extra = rateOf(o.name) * ((o.ot || 0) * (mult - 1) + (o.dot || 0) * (DOUBLE_OVERTIME_MULTIPLIER - 1))
+    if (where.dept === 'packaging') pack += extra
+    else production += extra
+    premium += extra
+  })
+  return { total: pack + production, pack, production, premium }
 }
