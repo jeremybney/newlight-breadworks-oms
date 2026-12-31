@@ -57,7 +57,7 @@ export async function parseLaborReportEmail(raw: ArrayBuffer | Uint8Array): Prom
 export type ImportPlan =
   | { status: 'skipped-existing' }
   | { status: 'needs-roster'; names: string[] }
-  | { status: 'import'; day: Pick<LaborDay, 'date' | 'uploadedAt' | 'people' | 'totalHours' | 'packHours' | 'productionHours' | 'overtimeHours'> }
+  | { status: 'import'; day: Pick<LaborDay, 'date' | 'uploadedAt' | 'people' | 'totalHours' | 'packHours' | 'productionHours' | 'overtimeHours' | 'overtime'> }
 
 /** Decide what to do with one day of hours. Same split as the Labor page's upload. */
 export function planLaborImport(parsed: GustoParsed, roster: Roster, existing: LaborDay | null, nowIso: string): ImportPlan {
@@ -68,7 +68,7 @@ export function planLaborImport(parsed: GustoParsed, roster: Roster, existing: L
     status: 'import',
     day: {
       date: parsed.date, uploadedAt: nowIso, people: split.rows,
-      totalHours: split.totalHours, packHours: split.packHours, productionHours: split.productionHours, overtimeHours: split.overtimeHours,
+      totalHours: split.totalHours, packHours: split.packHours, productionHours: split.productionHours, overtimeHours: split.overtimeHours, overtime: split.overtime,
     },
   }
 }
