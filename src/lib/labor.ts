@@ -135,6 +135,16 @@ export function mergeStandards(saved: Partial<LaborStandards> | null | undefined
 // ─── DATES ────────────────────────────────────────────────────────────────────
 // Hours belong to the production date. Revenue and orders belong to the delivery
 // date, which is the next day (Saturday production covers Sunday AND Monday).
+/** The deliveries a production day covers. A day can carry its own list (holidays: Thu Dec 24 produced for Sat Dec 26); otherwise the usual rule. */
+export function deliveryDatesOf(productionDate: string, day?: { deliveryDates?: string[] | null } | null): string[] {
+  const own = day?.deliveryDates
+  if (Array.isArray(own)) {
+    const ok = Array.from(new Set(own.filter(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))).sort()
+    if (ok.length > 0) return ok
+  }
+  return deliveryDatesFor(productionDate)
+}
+
 export function deliveryDatesFor(productionDate: string): string[] {
   const d = parseISO(productionDate)
   const first = format(addDays(d, 1), 'yyyy-MM-dd')
@@ -719,6 +729,7 @@ export interface LaborDay {
   actualRackHours?: number | null   // rack oven running time, typed from the oven log
   actualDeckHours?: number | null   // deck oven running time, typed from the oven log
   revenueOverride?: number | null
+  deliveryDates?: string[] | null   // which delivery dates this production day's revenue comes from (blank = the usual next day)
   farmersMarket?: boolean | null    // null/missing = automatic (a market order exists that day)
   extra?: ExtraItem[]
   kpi?: DaySnapshot                 // saved summary of the day's KPI numbers (feeds the KPI Dashboard)
