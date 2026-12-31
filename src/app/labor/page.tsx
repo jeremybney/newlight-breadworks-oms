@@ -7,7 +7,7 @@ import { customersService, ordersService } from '@/lib/db'
 import { laborDb } from '@/lib/laborDb'
 import {
   DEFAULT_STANDARDS, LaborDay, LaborDept, LaborStandards, Roster, ShapeClass, GustoParsed,
-  computePack, computeMixBake, computeShape, deliveryDatesFor, efficiencyPct,
+  computePack, computeMixBake, computeShape, deliveryDatesFor, deliveryDatesOf, efficiencyPct,
   efficiencyStatus, nameKey, parseGustoHours, parseCsv, splitHours, SHAPE_CLASS_LABELS, EffStatus,
   SHAPE_CLASSES, ExtraItem, ShapeMap, shapeClassOf,
   MixLogDay, mixLogHours, mixLogKg,
@@ -15,7 +15,7 @@ import {
 import { OVEN_GROUPS, OvenDay, OvenLoad, groupLabel, mixedTemperature, summarizeOvenDay } from '@/lib/oven'
 import { DEFAULT_DISTRO, DayKpi, DaySnapshot, DistroSettings, computeDayKpi, dailyNumbers, sameSnapshot, statusesFor, Status } from '@/lib/kpi'
 import type { Customer, Order, Product } from '@/types'
-import { format, parseISO } from 'date-fns'
+import { addDays, format, parseISO } from 'date-fns'
 import toast from 'react-hot-toast'
 import { Upload, Save } from 'lucide-react'
 
@@ -152,7 +152,8 @@ export default function LaborPage() {
   const [ovenError, setOvenError] = useState('')
 
   const isAdmin = appUser?.role === 'admin'
-  const deliveryDates = useMemo(() => deliveryDatesFor(date), [date])
+  const ownDates = day && day.date === date && Array.isArray(day.deliveryDates) ? day.deliveryDates.join(',') : ''
+  const deliveryDates = useMemo(() => deliveryDatesOf(date, ownDates ? { deliveryDates: ownDates.split(',') } : null), [date, ownDates])
 
   useEffect(() => {
     if (!isAdmin) return
@@ -248,7 +249,7 @@ export default function LaborPage() {
     { id: 'settings', label: 'Standards & Roster' },
   ]
 
-  const deliveryLabel = deliveryDates.map(d => format(parseISO(d), 'EEE MMM d')).join(' + ')
+  const deliveryLabel = deliveryDates.map(d => format(parseISO(d), 'EEE MMM d')).join(' + ') + (ownDates ? ' (set by you)' : '')
 
   return (
     <AppShell>
@@ -581,8 +582,24 @@ function PerformanceTab({
   const [rackHrs, setRackHrs] = useState('')
   const [deckHrs, setDeckHrs] = useState('')
   const [revOverride, setRevOverride] = useState('')
+  const [deliveryPick, setDeliveryPick] = useState('')   // one delivery date this day's revenue comes from; blank = the usual
+  const [neighborDays, setNeighborDays] = useState<(LaborDay | null)[]>([])
   const [fmChoice, setFmChoice] = useState<'auto' | 'yes' | 'no'>('auto')
   const [notes, setNotes] = useState({ general: '', packaging: '', production: '' })
+
+  // Nearby days, only to warn when two production days would count the same deliveries.
+  useEffect(() => {
+    let cancelled = false
+    const near = [-3, -2, -1, 1, 2, 3].map(n => format(addDays(parseISO(date), n), 'yyyy-MM-dd'))
+    laborDb.getDays(near).then(r => { if (!cancelled) setNeighborDays(r) }).catch(() => { if (!cancelled) setNeighborDays([]) })
+    return () => { cancelled = true }
+  }, [date])
+  const usualDates = deliveryDatesFor(date)
+  const pickedDates = /^\d{4}-\d{2}-\d{2}$/.test(deliveryPick) ? [deliveryPick] : usualDates
+  const clash = neighborDays.find(n => n && n.date !== date && n.uploadedAt && deliveryDatesOf(n.date, n).some(d => pickedDates.includes(d)))
+  const deliveryOverlap = clash
+    ? `Heads up: ${format(parseISO(clash.date), 'EEE MMM d')} also counts ${deliveryDatesOf(clash.date, clash).filter(d => pickedDates.includes(d)).map(d => format(parseISO(d), 'EEE MMM d')).join(' + ')}, so that revenue would be counted twice.`
+    : ''
 
   // Load the saved day's values into the form when the date/day changes.
   useEffect(() => {
@@ -590,13 +607,14 @@ function PerformanceTab({
     setRackHrs(day?.actualRackHours ? String(day.actualRackHours) : '')
     setDeckHrs(day?.actualDeckHours ? String(day.actualDeckHours) : '')
     setRevOverride(day?.revenueOverride ? String(day.revenueOverride) : '')
+    setDeliveryPick(day?.deliveryDates && day.deliveryDates.length ? day.deliveryDates[0] : '')
     setFmChoice(day?.farmersMarket === true ? 'yes' : day?.farmersMarket === false ? 'no' : 'auto')
     setNotes({
       general: day?.notes?.general || '',
       packaging: day?.notes?.packaging || '',
       production: day?.notes?.production || '',
     })
-  }, [day?.date, day?.uploadedAt, day?.actualWorkcellHours, day?.actualRackHours, day?.actualDeckHours, day?.revenueOverride, day?.farmersMarket])
+  }, [day?.date, day?.uploadedAt, day?.actualWorkcellHours, day?.actualRackHours, day?.actualDeckHours, day?.revenueOverride, day?.farmersMarket, day?.deliveryDates?.join(',')])
 
   const [splitIndex, setSplitIndex] = useState<number | null>(null)
   const [splitValue, setSplitValue] = useState('')
@@ -661,6 +679,7 @@ function PerformanceTab({
       packHours: split.packHours,
       productionHours: split.productionHours,
       overtimeHours: split.overtimeHours,
+      overtime: split.overtime,
     })
     if (parsed.date !== date) setDate(parsed.date)
     toast.success(`Hours saved for ${format(parseISO(parsed.date), 'EEE MMM d')}`)
@@ -770,6 +789,7 @@ function PerformanceTab({
         actualRackHours: rackActual,
         actualDeckHours: deckActual,
         revenueOverride: parseFloat(revOverride) > 0 ? parseFloat(revOverride) : null,
+        deliveryDates: /^\d{4}-\d{2}-\d{2}$/.test(deliveryPick) ? [deliveryPick] : null,
         farmersMarket: fmChoice === 'auto' ? null : fmChoice === 'yes',
         notes,
       })
@@ -874,7 +894,7 @@ function PerformanceTab({
           <div className="card p-4">
             <div className="text-xs uppercase tracking-wide text-bark-800/60">Labor %</div>
             <div className="font-display text-2xl mt-1" style={{ color: KPI_COLOR[st.laborPct] }}>{dn.laborPct !== null ? `${dn.laborPct.toFixed(1)}%` : '—'}</div>
-            <div className="text-xs text-bark-800/60 mt-1">{money(dn.laborDollars)} of {money(dn.revenue)}</div>
+            <div className="text-xs text-bark-800/60 mt-1">{money(dn.laborDollars)} of {money(dn.revenue)}{dn.overtimeDollars > 0 ? ` · includes ${money(dn.overtimeDollars)} overtime` : ''}</div>
           </div>
           <div className="card p-4">
             <div className="text-xs uppercase tracking-wide text-bark-800/60">Net contribution %</div>
@@ -960,6 +980,11 @@ function PerformanceTab({
             <label className="label">Revenue override (optional, e.g. from FreshBooks)</label>
             <input className="input" type="number" min="0" step="0.01" value={revOverride} onChange={e => setRevOverride(e.target.value)}
               placeholder={`OMS total: ${money(revenue)}`} />
+          </div>
+          <div>
+            <label className="label">Revenue from deliveries on (blank = the usual: {usualDates.map(d => format(parseISO(d), 'EEE MMM d')).join(' + ')})</label>
+            <input className="input" type="date" value={deliveryPick} onChange={e => setDeliveryPick(e.target.value)} />
+            {deliveryOverlap && <p className="text-xs text-red-700 mt-1">{deliveryOverlap}</p>}
           </div>
           <div>
             <label className="label">Farmers market today</label>
@@ -1224,6 +1249,7 @@ function SettingsTab({
         </p>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           {field('Default hourly rate ($)', 'defaultHourlyRate', 'For anyone with no rate of their own')}
+          {field('Overtime pay multiplier (×)', 'overtimeMultiplier', 'Time-and-a-half = 1.5. Applies to the overtime hours Gusto reports')}
           {field('CPLH green at or above ($)', 'cplhGreen')}
           {field('CPLH amber at or above ($)', 'cplhAmber')}
           {field('Production CPLH green ($)', 'prodCplhGreen')}
