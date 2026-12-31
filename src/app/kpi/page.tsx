@@ -8,7 +8,7 @@ import { laborDb } from '@/lib/laborDb'
 import { ingredientsDb } from '@/lib/ingredientsDb'
 import { INGREDIENT_ROWS, WeekInput } from '@/lib/ingredients'
 import {
-  DEFAULT_STANDARDS, LaborDay, LaborStandards, MixLogDay, Roster, ShapeMap, deliveryDatesFor, efficiencyStatus, weekStartMonday,
+  DEFAULT_STANDARDS, LaborDay, LaborStandards, MixLogDay, Roster, ShapeMap, deliveryDatesOf, efficiencyStatus, weekStartMonday,
 } from '@/lib/labor'
 import {
   DEFAULT_DISTRO, DEFAULT_PRICES, DaySnapshot, DistroSettings, IngredientCostWithFallback, Status, WeekRollup, ovenEffOf, ovenUnitsPerHourOf, packEffOf, sliderPerHourOf,
@@ -224,10 +224,10 @@ export default function KpiDashboardPage() {
     try {
       const customers: Customer[] = await customersService.getAll()
       for (const date of missingAll) {
-        const [dayArr, mixLog, ...orderLists] = await Promise.all([
-          laborDb.getDays([date]),
+        const dayArr = await laborDb.getDays([date])
+        const [mixLog, ...orderLists] = await Promise.all([
           laborDb.getMixLog(date),
-          ...deliveryDatesFor(date).map(d => ordersService.getByDate(d)),
+          ...deliveryDatesOf(date, dayArr[0]).map(d => ordersService.getByDate(d)),
         ])
         const dk = computeDayKpi({
           orders: (orderLists as any[]).flat(), customers, products, standards, shapeMap, roster, day: dayArr[0], mixLog,
@@ -308,7 +308,7 @@ export default function KpiDashboardPage() {
                 sub="excludes pack hours" />
               <Kpi label="Labor %" value={pct1(cur.laborPct)} status={st.laborPct}
                 delta={delta(cur.laborPct, prev?.laborPct ?? null, n => `${n.toFixed(1)} pts`, true)}
-                sub={`${money(cur.laborDollars)} of ${money(cur.revenue)}`} />
+                sub={`${money(cur.laborDollars)} of ${money(cur.revenue)}${cur.overtimeDollars > 0 ? ` · includes ${money(cur.overtimeDollars)} overtime` : ''}`} />
               <Kpi label="Net contribution %" value={pct1(cur.netPct)} status={st.netPct}
                 delta={delta(cur.netPct, prev?.netPct ?? null, n => `${n.toFixed(1)} pts`)}
                 sub={`${money(cur.netContribution)} net`} />
