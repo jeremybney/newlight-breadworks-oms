@@ -5,7 +5,7 @@ import {
   mergeDistro, revenueSplit, schrippsWeekEndingFor, schrippsWeeksFor, weekRollup, weeklyDistribution, weeklyIngredientCost,
 } from '../../src/lib/kpi'
 import {
-  DEFAULT_STANDARDS, LaborDay, MixLogDay, autoExtrasFromMixLog, computeMixBake, computeShape, laborDollars, parseCsv, parseGustoHours, sourActualOf, splitHours,
+  DEFAULT_STANDARDS, LaborDay, MixLogDay, autoExtrasFromMixLog, computeMixBake, computeShape, deliveryDatesFor, deliveryDatesOf, laborDollars, parseCsv, parseGustoHours, sourActualOf, splitHours,
 } from '../../src/lib/labor'
 import { OvenLoad, summarizeOvenDay } from '../../src/lib/oven'
 
@@ -303,6 +303,17 @@ ok(near(dkOt.snapshot!.overtimeDollars as number, 3 * 18 * 0.5) && near(dkOt.sna
 ok(near(dailyNumbers(dkOt.snapshot!, DEFAULT_DISTRO).overtimeDollars, 27), 'daily numbers carry it')
 ok(near(weekRollup('2026-11-09', [dkOt.snapshot!, dk.snapshot!], 100, DEFAULT_DISTRO).overtimeDollars, 27) && weekRollup('2026-11-09', [dkOt.snapshot!, dk.snapshot!], 100, DEFAULT_DISTRO).overtimeHours === 3, 'the week adds it up')
 ok(dk.snapshot!.overtimeDollars === 0 && dk.snapshot!.overtimeHours === 0, 'a day without overtime shows zero')
+
+console.log('Delivery dates a production day covers')
+ok(deliveryDatesOf('2026-12-24').join() === '2026-12-25' && deliveryDatesOf('2026-12-24', null).join() === '2026-12-25', 'usual: the next day')
+ok(deliveryDatesOf('2026-12-26').join() === '2026-12-27,2026-12-28' && deliveryDatesFor('2026-12-26').length === 2, 'usual: a Saturday covers Sunday and Monday')
+ok(deliveryDatesOf('2026-12-24', { deliveryDates: ['2026-12-26'] }).join() === '2026-12-26', 'a day can pull from another delivery date (Dec 24 -> Dec 26)')
+ok(deliveryDatesOf('2026-12-31', { deliveryDates: ['2027-01-02'] }).join() === '2027-01-02', 'Dec 31 -> Jan 2')
+ok(deliveryDatesOf('2026-12-24', { deliveryDates: null }).join() === '2026-12-25' && deliveryDatesOf('2026-12-24', { deliveryDates: [] }).join() === '2026-12-25', 'blank or empty goes back to usual')
+ok(deliveryDatesOf('2026-12-24', { deliveryDates: ['nonsense', ''] as any }).join() === '2026-12-25', 'bad values are ignored')
+ok(deliveryDatesOf('2026-12-24', { deliveryDates: ['2026-12-27', '2026-12-26', '2026-12-26'] }).join() === '2026-12-26,2026-12-27', 'sorted and de-duplicated')
+const dkMove = computeDayKpi({ orders: [order('c1', [['p1', 10, 5]])], customers, products: prods as any, standards: S, shapeMap: {}, roster, day: { ...dayRec, deliveryDates: ['2026-12-26'] }, mixLog: null })
+ok(dkMove.snapshot !== null && near(dkMove.snapshot.revenue, 50), 'revenue comes from the orders handed in (the caller loads the chosen dates)')
 
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

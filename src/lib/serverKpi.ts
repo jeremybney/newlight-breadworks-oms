@@ -2,7 +2,7 @@
 // It reads Firestore with firebase-admin and calls the SAME pure function the Labor page uses (computeDayKpi),
 // so there is no second copy of the business logic. It only ever writes laborDays/{date}.kpi.
 import { computeDayKpi, DaySnapshot, sameSnapshot } from './kpi'
-import { LaborDay, MixLogDay, Roster, ShapeMap, deliveryDatesFor, mergeStandards } from './labor'
+import { LaborDay, MixLogDay, Roster, ShapeMap, deliveryDatesOf, mergeStandards } from './labor'
 import { OvenDay, OvenLoad, parseOvenCsv, summarizeOvenDay } from './oven'
 import { PRODUCTS as STATIC_PRODUCTS } from './products'
 
@@ -59,7 +59,7 @@ export async function refreshDaySnapshot(db: any, date: string): Promise<Snapsho
     ? ({ ...mixSnap.data(), date, people: mixSnap.data().people || [], doughs: mixSnap.data().doughs || {} } as MixLogDay)
     : null
 
-  const dates = deliveryDatesFor(date)
+  const dates = deliveryDatesOf(date, day)
   const [orderSnap, custSnap, prodSnap] = await Promise.all([
     db.collection('orders').where('deliveryDate', 'in', dates).get(),
     db.collection('customers').get(),
